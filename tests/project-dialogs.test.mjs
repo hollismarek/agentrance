@@ -322,12 +322,14 @@ test('workspace deletion confirms where open chats and drafts will go',async()=>
 test('Git diff switches sources and keeps file navigation pinned to the resolved commit',async()=>{
  const root=createRoot(document.getElementById('root'));
  const calls=[];
+ let workingFileAvailable=true;
  const commit='1234567890abcdef1234567890abcdef12345678';
  globalThis.__projectTest.invoke=async(command,args)=>{
   calls.push([command,args]);
   if(command==='git_diff_files')return {cwd:'/project',commit:args.source==='commit'?commit:null,files:[
-   {status:'M',path:'one.txt'},{status:'A',path:'two.txt'},
+   {status:args.source==='commit'?'D':'M',path:'one.txt'},{status:'A',path:'two.txt'},
   ]};
+  if(command==='working_file_available')return workingFileAvailable;
   if(command==='read_project_file')return 'header\r\nsecond line\r\nthird line';
   assert.equal(command,'git_diff_file');
   return '@@ -4,0 +2 @@\n+'+args.file+'  \n';
@@ -353,7 +355,9 @@ test('Git diff switches sources and keeps file navigation pinned to the resolved
   await switchSource('commit');
   assert.equal(calls.length,count);
   await load();
-  assert.equal(calls.at(-2)[1].revision,'HEAD');
+  assert.equal(calls.filter(([command])=>command==='git_diff_files').at(-1)[1].revision,'HEAD');
+  assert.match(document.querySelector('.git-diff-files button').textContent,/Deleted/);
+  assert.ok(document.querySelector('.git-working-file'));
   await act(async()=>document.querySelectorAll('.git-diff-files button')[1].click());
   assert.deepEqual(calls.at(-1),['git_diff_file',{path:'/project',source:'commit',commit,file:'two.txt'}]);
   assert.equal(document.querySelector('[data-kind="added"]').textContent,'+two.txt  \n');
@@ -365,10 +369,16 @@ test('Git diff switches sources and keeps file navigation pinned to the resolved
   await switchSource('commit');
   assert.equal(calls.length,afterStaged);
   assert.equal(document.querySelector('input[placeholder="HEAD"]').value,'another-ref');
+  workingFileAvailable=false;
   const invoke=globalThis.__projectTest.invoke;
   globalThis.__projectTest.invoke=(command,args)=>command==='git_diff_file'?Promise.resolve(''):invoke(command,args);
   await load();
   assert.match(document.body.textContent,/No patch available for this file in the selected commit/);
+  assert.match(document.body.textContent,/Working file unavailable/);
+  assert.equal(document.querySelector('.git-working-file'),null);
+  globalThis.__projectTest.invoke=invoke;
+  await switchSource('unstaged');
+  assert.equal(document.querySelector('.patch-open-line'),null);
  }finally{await act(async()=>root.unmount())}
 });
 
@@ -389,4 +399,10 @@ test('source highlighting preserves lines, indentation and markup-like text',()=
   assert.ok(lines.flat().some(token=>token.className.startsWith('hljs-')),path);
  }
  assert.equal(module.exports.highlightSource('notes.txt','fn check() {}'),null);
+});
+
+test('large and token-dense source stays in plain text',()=>{
+ const {highlightSource}=module.exports;
+ assert.equal(highlightSource('large.js','const a = 1; '.repeat(4000)),null);
+ assert.equal(highlightSource('dense.py','0=0;'.repeat(7000)),null);
 });

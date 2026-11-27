@@ -40,6 +40,7 @@ export default function GitDiffDialog({initialProject,projects,onClose}:{
  const [patch,setPatch]=useState<string|null>(null);
  const [error,setError]=useState('');
  const [patchError,setPatchError]=useState('');
+ const [fileAvailable,setFileAvailable]=useState<boolean|null>(null);
  const [viewFile,setViewFile]=useState<ProjectFileLocation|null>(null);
  const openFileButton=useRef<HTMLButtonElement>(null);
  const dialog=useRef<HTMLDivElement>(null);
@@ -61,6 +62,9 @@ export default function GitDiffDialog({initialProject,projects,onClose}:{
  useEffect(()=>{
   if(!request||!result||!file)return;
   let active=true;
+  void invoke<boolean>('working_file_available',{project:result.cwd,file})
+   .then(available=>{if(active)setFileAvailable(available)})
+   .catch(()=>{if(active)setFileAvailable(false)});
   void invoke<string>('git_diff_file',{path:result.cwd,source:request.source,commit:result.commit,file})
    .then(text=>{if(active)setPatch(text)})
    .catch(reason=>{if(active)setPatchError(String(reason))});
@@ -68,10 +72,10 @@ export default function GitDiffDialog({initialProject,projects,onClose}:{
  },[request,result,file]);
  function selectFile(path:string){
   if(path===file)return;
-  setFile(path);setPatch(null);setPatchError('');
+  setFile(path);setPatch(null);setPatchError('');setFileAvailable(null);
  }
  function load(next:Request|null){
-  setRequest(next);setResult(null);setFile('');setPatch(null);setError('');setPatchError('');
+  setRequest(next);setResult(null);setFile('');setPatch(null);setError('');setPatchError('');setFileAvailable(null);
  }
  const path=project.trim();
  const canLoad=absoluteProject(path);
@@ -115,9 +119,9 @@ export default function GitDiffDialog({initialProject,projects,onClose}:{
    </button>)}</nav>
    <section className="git-diff-file" aria-label="File diff">
     <h3>{file}</h3>
-    <button ref={openFileButton} type="button" className="git-working-file" onClick={()=>setViewFile({path:file,line:1})}>Open working file</button>
+    {fileAvailable===false?<p className="muted">Working file unavailable.</p>:fileAvailable&&<button ref={openFileButton} type="button" className="git-working-file" onClick={()=>setViewFile({path:file,line:1})}>Open working file</button>}
     {patchError?<p role="alert" className="error">{patchError}</p>:patch===null?<p role="status">Loading file diff…</p>:
-     patch?<Patch text={patch} onOpenLine={source==='unstaged'?line=>setViewFile({path:file,line}):undefined}/>:<p role="status">{source==='commit'?'No patch available for this file in the selected commit.':'No patch available. Refresh if the index or working tree changed.'}</p>}
+     patch?<Patch text={patch} onOpenLine={fileAvailable&&source==='unstaged'?line=>setViewFile({path:file,line}):undefined}/>:<p role="status">{source==='commit'?'No patch available for this file in the selected commit.':'No patch available. Refresh if the index or working tree changed.'}</p>}
    </section>
   </div>}
   </div>

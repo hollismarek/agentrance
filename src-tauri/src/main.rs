@@ -583,6 +583,7 @@ fn main() {
             git_diff::git_diff_files,
             git_diff::git_diff_file,
             project_file::read_project_file,
+            project_file::working_file_available,
             app_channel,
             discover_providers,
             load_provider_settings,

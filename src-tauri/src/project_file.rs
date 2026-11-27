@@ -1,13 +1,13 @@
 use std::{
     fs,
     io::Read,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 const MAX_BYTES: usize = 256 * 1024;
 const MAX_LINES: usize = 5_000;
 
-fn read_text(project: &str, file: &str) -> Result<String, String> {
+fn working_file(project: &str, file: &str) -> Result<(PathBuf, fs::Metadata), String> {
     let relative = Path::new(file);
     if file.is_empty()
         || !relative
@@ -28,6 +28,11 @@ fn read_text(project: &str, file: &str) -> Result<String, String> {
     if !metadata.is_file() {
         return Err("The selected path is not a regular file.".into());
     }
+    Ok((path, metadata))
+}
+
+fn read_text(project: &str, file: &str) -> Result<String, String> {
+    let (path, metadata) = working_file(project, file)?;
     if metadata.len() > MAX_BYTES as u64 {
         return Err("This file exceeds the 256 KiB viewer limit.".into());
     }
@@ -46,6 +51,13 @@ fn read_text(project: &str, file: &str) -> Result<String, String> {
         return Err("This file exceeds the 5,000-line viewer limit.".into());
     }
     Ok(text)
+}
+
+#[tauri::command]
+pub async fn working_file_available(project: String, file: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || working_file(&project, &file).is_ok())
+        .await
+        .map_err(|error| format!("Could not check the working file: {error}"))
 }
 
 #[tauri::command]
@@ -70,6 +82,8 @@ mod tests {
             read_text(project, "source.cs").unwrap(),
             "line 1\r\nline 2\r\n"
         );
+        assert!(working_file(project, "source.cs").is_ok());
+        assert!(working_file(project, "missing.cs").is_err());
         fs::write(temp.path().join("outside"), "private").unwrap();
         assert!(read_text(project, "../outside").is_err());
         assert!(read_text(project, temp.path().join("outside").to_str().unwrap()).is_err());
