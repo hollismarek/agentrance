@@ -11,7 +11,7 @@ const old=keys.map(key=>Object.getOwnPropertyDescriptor(globalThis,key));
 Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true,ResizeObserver:class{observe(){}disconnect(){}}});
 const {createRoot}=await import('react-dom/client');
 test.after(()=>{dom.window.close();keys.forEach((key,i)=>{if(old[i])Object.defineProperty(globalThis,key,old[i]);else delete globalThis[key]})});
-const out=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`export {ProviderSessionsDialog} from './src/components/ProviderSessionsDialog';export {BackupDialog} from './src/components/BackupDialog';export {NewSessionDialog} from './src/components/NewSessionDialog';export {CompareDialog} from './src/components/CompareDialog';export {WorkspaceDialog} from './src/components/WorkspaceDialog';export {default as GitDiffDialog} from './src/components/GitDiffDialog';`},bundle:true,platform:'node',format:'cjs',external:['react'],write:false,plugins:[{name:'fake-tauri',setup(build){
+const out=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`export {ProviderSessionsDialog} from './src/components/ProviderSessionsDialog';export {BackupDialog} from './src/components/BackupDialog';export {NewSessionDialog} from './src/components/NewSessionDialog';export {CompareDialog} from './src/components/CompareDialog';export {WorkspaceDialog} from './src/components/WorkspaceDialog';export {highlightSource} from './src/sourceHighlight';export {default as GitDiffDialog} from './src/components/GitDiffDialog';`},bundle:true,platform:'node',format:'cjs',external:['react'],write:false,plugins:[{name:'fake-tauri',setup(build){
  build.onResolve({filter:/^@tauri-apps\//},args=>({path:args.path,namespace:'fake-tauri'}));
  build.onLoad({filter:/.*/,namespace:'fake-tauri'},()=>({contents:`export const invoke=(...args)=>globalThis.__projectTest.invoke(...args);export const open=(...args)=>globalThis.__projectTest.open(...args);export const save=(...args)=>globalThis.__projectTest.save(...args);`}));
 }}]});
@@ -370,4 +370,23 @@ test('Git diff switches sources and keeps file navigation pinned to the resolved
   await load();
   assert.match(document.body.textContent,/No patch available for this file in the selected commit/);
  }finally{await act(async()=>root.unmount())}
+});
+
+test('source highlighting preserves lines, indentation and markup-like text',()=>{
+ const cases={
+  'example.rs':'fn check() {\r\n    let x = 42;\r\n}\r\n',
+  'example.py':'def check():\n    return """<script>\n    & text"""\n',
+  'example.cs':'public class Example {}',
+  'example.java':'public class Example {}',
+  'example.jsx':'const view = <div>Hello</div>;',
+  'example.tsx':'const view: React.ReactNode = <div>Hello</div>;',
+  'example.csproj':'<Project><PropertyGroup /></Project>',
+  'example.json':'{"example":true}',
+ };
+ for(const [path,source] of Object.entries(cases)){
+  const lines=module.exports.highlightSource(path,source);
+  assert.equal(lines.map(line=>line.map(token=>token.text).join('')).join('\n'),source.replace(/\r\n/g,'\n'),path);
+  assert.ok(lines.flat().some(token=>token.className.startsWith('hljs-')),path);
+ }
+ assert.equal(module.exports.highlightSource('notes.txt','fn check() {}'),null);
 });

@@ -41,7 +41,7 @@ implemented.
 - SQLite conversation history, rename/delete, and continuation when supported by
   the provider's saved-session capabilities.
 - Read-only Git diffs for staged changes, unstaged changes, and individual commits.
-- Open the current working file from a diff, with line numbers and Go to line.
+- Open the current working file from a diff, with syntax highlighting, line numbers and Go to line.
 - Session usage showing provider-reported context occupancy and cumulative cost.
 - Connection details for provider-advertised capabilities, current session
   configuration, and observed approval requests.

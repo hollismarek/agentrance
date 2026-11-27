@@ -1,5 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
+import type {SourceToken} from '../sourceHighlight';
 
 export type ProjectFileLocation={path:string;line:number};
 
@@ -8,6 +9,7 @@ export function ProjectFileView({project,location,onBack}:{
 }){
  const [text,setText]=useState<string|null>(null);
  const [error,setError]=useState('');
+ const [highlighted,setHighlighted]=useState<SourceToken[][]|null>(null);
  const [line,setLine]=useState(location.line);
  const [jump,setJump]=useState(String(location.line));
  const target=useRef<HTMLSpanElement>(null);
@@ -20,6 +22,14 @@ export function ProjectFileView({project,location,onBack}:{
    .catch(reason=>{if(active)setError(String(reason))});
   return()=>{active=false};
  },[project,location.path]);
+ useEffect(()=>{
+  if(!text)return;
+  let active=true;
+  void import('../sourceHighlight').then(({highlightSource})=>{
+   if(active)setHighlighted(highlightSource(location.path,text));
+  }).catch(()=>{/* Plain text remains available if highlighting fails. */});
+  return()=>{active=false};
+ },[text,location.path]);
  const lines=text?.split(/\r?\n/);
  useEffect(()=>{
   target.current?.scrollIntoView?.({block:'center'});
@@ -39,7 +49,8 @@ export function ProjectFileView({project,location,onBack}:{
     <pre className="project-file-text" tabIndex={0} aria-label="Read-only source code"><code>{lines?.map((content,index)=>{
      const selected=index+1===line;
      return <span className="project-file-line" key={index} data-line={index+1} data-selected={selected||undefined} ref={selected?target:undefined}>
-      <span className="project-file-number" aria-hidden="true">{index+1}</span>{content}{'\n'}
+      <span className="project-file-number" aria-hidden="true">{index+1}</span>{highlighted?.[index]?.map((token,position)=>token.className?
+       <span key={position} className={token.className}>{token.text}</span>:token.text)??content}{'\n'}
      </span>;
     })}</code></pre>}
  </>;

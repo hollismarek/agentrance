@@ -509,3 +509,8 @@ html,body,#root{overflow:clip}
 .project-file-line{display:inline-block;min-width:100%}
 .project-file-line[data-selected]{background:var(--selected-bg)}
 .project-file-number{display:inline-block;min-width:5ch;padding-right:1ch;text-align:right;color:var(--detail-text);user-select:none}
+.project-file-text :is(.hljs-keyword,.hljs-selector-tag,.hljs-meta){color:var(--syntax-keyword)}
+.project-file-text :is(.hljs-string,.hljs-regexp){color:var(--syntax-string)}
+.project-file-text :is(.hljs-number,.hljs-literal){color:var(--syntax-number)}
+.project-file-text :is(.hljs-title,.hljs-type,.hljs-built_in,.hljs-tag,.hljs-attr){color:var(--syntax-type)}
+.project-file-text :is(.hljs-comment,.hljs-doctag){color:var(--syntax-comment)}
