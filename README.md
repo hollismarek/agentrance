@@ -41,6 +41,7 @@ implemented.
 - SQLite conversation history, rename/delete, and continuation when supported by
   the provider's saved-session capabilities.
 - Read-only Git diffs for staged changes, unstaged changes, and individual commits.
+- Open the current working file from a diff, with line numbers and Go to line.
 - Session usage showing provider-reported context occupancy and cumulative cost.
 - Connection details for provider-advertised capabilities, current session
   configuration, and observed approval requests.
@@ -61,8 +62,7 @@ implemented.
 - Copy question, answer, or Q&A; collapsible sidebar; integrated Help.
 - Separate Stable and Development identities, history, and provider settings.
 
-Ollama HTTP, a project file browser, and a read-only code viewer
-are planned. See [milestones](docs/MILESTONES.md) for implementation details and
+Ollama HTTP and a project file browser are planned. See [milestones](docs/MILESTONES.md) for implementation details and
 known limitations.
 
 ## Build and run Development

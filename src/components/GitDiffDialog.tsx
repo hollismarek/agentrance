@@ -2,6 +2,7 @@ import React,{memo,useEffect,useRef,useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {absoluteProject} from '../projects';
 import {ProjectField} from './ProjectField';
+import {ProjectFileView,type ProjectFileLocation} from './ProjectFileView';
 
 type Source='staged'|'unstaged'|'commit';
 type Request={path:string;source:Source;revision?:string};
@@ -9,7 +10,7 @@ type ChangedFile={status:string;path:string};
 type DiffFiles={cwd:string;commit:string|null;files:ChangedFile[]};
 const statusNames:Record<string,string>={A:'Added',D:'Deleted',M:'Modified',T:'Type changed',U:'Unmerged'};
 
-const Patch=memo(function Patch({text}:{text:string}){
+const Patch=memo(function Patch({text,onOpenLine}:{text:string;onOpenLine?:(line:number)=>void}){
  const limit=5000;
  const lines=text.replace(/\n$/, '').split('\n',limit+1);
  let inHunk=false;
@@ -19,7 +20,9 @@ const Patch=memo(function Patch({text}:{text:string}){
    if(hunk)inHunk=true;
    if(line.startsWith('diff --git '))inHunk=false;
    const kind=hunk?'hunk':inHunk&&line.startsWith('+')?'added':inHunk&&line.startsWith('-')?'removed':undefined;
-   return <span key={index} data-kind={kind}>{line}{'\n'}</span>;
+   const workingLine=hunk?Number(/^@@ -\d+(?:,\d+)? \+(\d+)/.exec(line)?.[1]):0;
+   return <span key={index} data-kind={kind}>{onOpenLine&&workingLine>0?
+    <button type="button" className="patch-open-line" title={`Open working file at line ${workingLine}`} onClick={()=>onOpenLine(workingLine)}>{line}</button>:line}{'\n'}</span>;
   })}</pre>
   {lines.length>limit&&<p role="status">Showing the first {limit.toLocaleString()} lines of this diff.</p>}
  </>;
@@ -37,6 +40,8 @@ export default function GitDiffDialog({initialProject,projects,onClose}:{
  const [patch,setPatch]=useState<string|null>(null);
  const [error,setError]=useState('');
  const [patchError,setPatchError]=useState('');
+ const [viewFile,setViewFile]=useState<ProjectFileLocation|null>(null);
+ const openFileButton=useRef<HTMLButtonElement>(null);
  const dialog=useRef<HTMLDivElement>(null);
  useEffect(()=>{
   const previous=document.activeElement as HTMLElement|null;
@@ -70,15 +75,20 @@ export default function GitDiffDialog({initialProject,projects,onClose}:{
  }
  const path=project.trim();
  const canLoad=absoluteProject(path);
+ useEffect(()=>{
+  if(!viewFile)openFileButton.current?.focus();
+ },[viewFile]);
  return <div className="overlay help-overlay"><div ref={dialog} className="history-dialog git-diff-dialog" role="dialog" aria-modal="true" aria-labelledby="git-diff-title" onKeyDown={event=>{
-  if(event.key==='Escape'){event.preventDefault();onClose()}
+  if(event.key==='Escape'){event.preventDefault();if(viewFile)setViewFile(null);else onClose()}
   if(event.key==='Tab'){
-   const nodes=Array.from(dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled),select:not(:disabled),input:not(:disabled),[tabindex="0"]')??[]);
+   const nodes=Array.from(dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled),select:not(:disabled),input:not(:disabled),[tabindex="0"]')??[]).filter(node=>!node.closest('[hidden]'));
    if(event.shiftKey&&document.activeElement===nodes[0]){event.preventDefault();nodes.at(-1)?.focus()}
    if(!event.shiftKey&&document.activeElement===nodes.at(-1)){event.preventDefault();nodes[0]?.focus()}
   }
  }}>
-  <div className="git-diff-heading"><h2 id="git-diff-title">Git diff</h2><button type="button" onClick={onClose}>Close</button></div>
+  {viewFile&&result&&<ProjectFileView project={result.cwd} location={viewFile} onBack={()=>setViewFile(null)}/>}
+  <div className="git-diff-content" hidden={!!viewFile}>
+  <div className="git-diff-heading"><h2 id={viewFile?undefined:'git-diff-title'}>Git diff</h2><button type="button" onClick={onClose}>Close</button></div>
   <form onSubmit={event=>{event.preventDefault();if(canLoad)load({path,source,revision})}}>
    <ProjectField value={project} onChange={value=>{setProject(value);load(null)}} choices={projects}/>
    <div className="git-diff-controls">
@@ -105,9 +115,11 @@ export default function GitDiffDialog({initialProject,projects,onClose}:{
    </button>)}</nav>
    <section className="git-diff-file" aria-label="File diff">
     <h3>{file}</h3>
+    <button ref={openFileButton} type="button" className="git-working-file" onClick={()=>setViewFile({path:file,line:1})}>Open working file</button>
     {patchError?<p role="alert" className="error">{patchError}</p>:patch===null?<p role="status">Loading file diff…</p>:
-     patch?<Patch text={patch}/>:<p role="status">{source==='commit'?'No patch available for this file in the selected commit.':'No patch available. Refresh if the index or working tree changed.'}</p>}
+     patch?<Patch text={patch} onOpenLine={source==='unstaged'?line=>setViewFile({path:file,line}):undefined}/>:<p role="status">{source==='commit'?'No patch available for this file in the selected commit.':'No patch available. Refresh if the index or working tree changed.'}</p>}
    </section>
   </div>}
+  </div>
  </div></div>;
 }

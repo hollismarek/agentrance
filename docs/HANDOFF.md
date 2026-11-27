@@ -51,8 +51,9 @@ acknowledgment that the prompt is recorded. Quit/save failures appear in a
 separate topmost dialog with Retry, Keep working and Quit without saving.
 
 Ollama HTTP is NOT implemented. It remains a planned milestone with qwen3:4b
-and agent-directed read-only repository exploration. Project file browser,
-syntax-highlighted read-only viewer and diff viewer are later milestones.
+and agent-directed read-only repository exploration. The Git diff viewer can
+open the current working file with line numbers and Go to line. The project
+file browser, syntax highlighting, and links from diagnostics are planned.
 Keep the UI usable at each stage; save the comprehensive polish pass for later.
 
 ## Engineering workflow

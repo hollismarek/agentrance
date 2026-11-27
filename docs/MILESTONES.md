@@ -11,7 +11,7 @@ Validation: activity reducer tests, database migration/replay tests, TypeScript 
 ## Next: repository inspection workspace (planned)
 
 1. **Project file browser:** lazy directory listing rooted in each session's configured project. Canonicalize paths and enforce containment, including symlinks. Respect hidden/ignored paths by default, with explicit visibility settings. Directory entries remain display data; selecting a file never executes it.
-2. **Read-only code viewer:** file tabs with syntax highlighting, line numbers, search, and bounded reads. Handle binary, large, missing, and non-UTF-8 files explicitly. Open tool-reported locations only after root validation; require an explicit choice for files outside the project. No save/edit commands.
+2. **Read-only code viewer:** bounded reads, line numbers and Go to line are implemented from the Git diff viewer. File tabs, syntax highlighting and search are planned. Handle binary, large, missing, and non-UTF-8 files explicitly. Open tool-reported locations only after root validation; require an explicit choice for files outside the project. No save/edit commands.
 3. **Diff viewer:** unified local Git diffs are implemented. Planned follow-ups include side-by-side viewing and comparison with ACP diff content. Distinguish provider-proposed changes from filesystem changes, mark stale snapshots, and link validated paths back to the code viewer. No apply, stage, or revert actions.
 
 Use the existing single window: separate collapsible project panel alongside the conversation area, and a resizable inspection area; retain the conversation/provider rail for history and follow the focused conversation’s project in split panes. Test containment and symlink escapes, large/binary files, line navigation, diff additions/deletions, and independent pane selection before committing this milestone.
@@ -908,7 +908,7 @@ against their first parent. Root commits compare against an empty tree.
 Untracked files and submodule internals are excluded. Renames appear as
 additions and deletions. Git output is bounded to 64 KiB for the file list
 and 256 KiB per patch. The viewer shows up to 5,000 lines from a patch.
-Pinning a commit for Compare and adding a file viewer remain follow-ups.
+Pinning a commit for Compare remains a follow-up.
 
 ## Standard ACP session usage
 
@@ -918,3 +918,12 @@ Agentrance records validated standard ACP updates for the active provider
 session. Missing metrics appear as unavailable. Saved reports remain readable,
 including after a reconnect with no newer report. Provider-specific metering
 and account balances remain separate.
+
+## Open working source from a Git diff
+
+The Git diff viewer opens the selected working file in a line-numbered,
+read-only view with Go to line. An unstaged hunk header opens the working file
+at the hunk's starting line. Staged and commit patches can open the working
+file by name. The file view is labeled separately from the patch and Back to
+diff preserves the selected file. Reads are scoped to the selected project
+and limited to UTF-8 files of at most 256 KiB and 5,000 lines.

@@ -328,8 +328,9 @@ test('Git diff switches sources and keeps file navigation pinned to the resolved
   if(command==='git_diff_files')return {cwd:'/project',commit:args.source==='commit'?commit:null,files:[
    {status:'M',path:'one.txt'},{status:'A',path:'two.txt'},
   ]};
+  if(command==='read_project_file')return 'header\r\nsecond line\r\nthird line';
   assert.equal(command,'git_diff_file');
-  return '@@ -0,0 +1 @@\n+'+args.file+'  \n';
+  return '@@ -4,0 +2 @@\n+'+args.file+'  \n';
  };
  try{
   await act(async()=>root.render(React.createElement(module.exports.GitDiffDialog,{
@@ -337,6 +338,12 @@ test('Git diff switches sources and keeps file navigation pinned to the resolved
   })));
   assert.deepEqual(calls[0],['git_diff_files',{path:'/project',source:'unstaged'}]);
   assert.equal(document.querySelector('[data-kind="added"]').textContent,'+one.txt  \n');
+  await act(async()=>document.querySelector('.patch-open-line').click());
+  assert.deepEqual(calls.at(-1),['read_project_file',{project:'/project',file:'one.txt'}]);
+  assert.match(document.querySelector('.project-file-line[data-selected]').textContent,/second line/);
+  await act(async()=>document.querySelector('.project-file-text').dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})));
+  assert.equal(document.querySelector('.project-file-text'),null);
+  assert.equal(document.querySelector('.git-diff-files button[aria-current]').title,'one.txt');
   const select=document.querySelector('select');
   await act(async()=>{select.value='staged';select.dispatchEvent(new dom.window.Event('change',{bubbles:true}))});
   assert.equal(calls.at(-1)[1].source,'staged');
