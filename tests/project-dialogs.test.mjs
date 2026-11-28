@@ -11,7 +11,7 @@ const old=keys.map(key=>Object.getOwnPropertyDescriptor(globalThis,key));
 Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true,ResizeObserver:class{observe(){}disconnect(){}}});
 const {createRoot}=await import('react-dom/client');
 test.after(()=>{dom.window.close();keys.forEach((key,i)=>{if(old[i])Object.defineProperty(globalThis,key,old[i]);else delete globalThis[key]})});
-const out=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`export {ProviderSessionsDialog} from './src/components/ProviderSessionsDialog';export {BackupDialog} from './src/components/BackupDialog';export {NewSessionDialog} from './src/components/NewSessionDialog';export {CompareDialog} from './src/components/CompareDialog';export {WorkspaceDialog} from './src/components/WorkspaceDialog';export {highlightSource} from './src/sourceHighlight';export {default as GitDiffDialog} from './src/components/GitDiffDialog';`},bundle:true,platform:'node',format:'cjs',external:['react'],write:false,plugins:[{name:'fake-tauri',setup(build){
+const out=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`export {ProviderSessionsDialog} from './src/components/ProviderSessionsDialog';export {BackupDialog} from './src/components/BackupDialog';export {NewSessionDialog} from './src/components/NewSessionDialog';export {CompareDialog} from './src/components/CompareDialog';export {WorkspaceDialog} from './src/components/WorkspaceDialog';export {highlightSource} from './src/sourceHighlight';export {default as ProjectBrowserDialog} from './src/components/ProjectBrowserDialog';export {default as GitDiffDialog} from './src/components/GitDiffDialog';`},bundle:true,platform:'node',format:'cjs',external:['react'],write:false,plugins:[{name:'fake-tauri',setup(build){
  build.onResolve({filter:/^@tauri-apps\//},args=>({path:args.path,namespace:'fake-tauri'}));
  build.onLoad({filter:/.*/,namespace:'fake-tauri'},()=>({contents:`export const invoke=(...args)=>globalThis.__projectTest.invoke(...args);export const open=(...args)=>globalThis.__projectTest.open(...args);export const save=(...args)=>globalThis.__projectTest.save(...args);`}));
 }}]});
@@ -405,4 +405,38 @@ test('large and token-dense source stays in plain text',()=>{
  const {highlightSource}=module.exports;
  assert.equal(highlightSource('large.js','const a = 1; '.repeat(4000)),null);
  assert.equal(highlightSource('dense.py','0=0;'.repeat(7000)),null);
+});
+
+test('project files browse one directory and open a file in the shared viewer',async()=>{
+ const root=createRoot(document.getElementById('root'));
+ const calls=[];
+ globalThis.__projectTest.invoke=async(command,args)=>{
+  calls.push([command,args]);
+  if(command==='read_project_file')return 'fn example() {}';
+  assert.equal(command,'list_project_directory');
+  return {project:'/project',entries:args.directory?
+   [{name:'main.rs',directory:false}]:[{name:'src',directory:true}]};
+ };
+ const click=label=>act(async()=>{
+  const button=[...document.querySelectorAll('button')].find(node=>node.textContent===label);
+  assert.ok(button,label);
+  button.click();
+ });
+ try{
+  await act(async()=>root.render(React.createElement(module.exports.ProjectBrowserDialog,{
+   initialProject:'/project',projects:[],onClose(){},
+  })));
+  assert.deepEqual(calls[0],['list_project_directory',{project:'/project',directory:'',showHidden:false}]);
+  await click('src /');
+  assert.deepEqual(calls.at(-1),['list_project_directory',{project:'/project',directory:'src',showHidden:false}]);
+  await click('main.rs');
+  assert.deepEqual(calls.at(-1),['read_project_file',{project:'/project',file:'src/main.rs'}]);
+  assert.match(document.querySelector('.project-file-text').textContent,/fn example/);
+  await click('Close file');
+  assert.equal(document.querySelector('.project-file-text'),null);
+  await click('Project root');
+  const toggle=document.querySelector('input[type="checkbox"]');
+  await act(async()=>toggle.click());
+  assert.deepEqual(calls.at(-1),['list_project_directory',{project:'/project',directory:'',showHidden:true}]);
+ }finally{await act(async()=>root.unmount())}
 });

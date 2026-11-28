@@ -4,7 +4,10 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use tokio::{io::AsyncReadExt, process::Command};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+};
 
 pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(8);
 const STATUS_LIMIT: usize = 12 * 1024;
@@ -32,6 +35,15 @@ pub(crate) struct Git {
 
 impl Git {
     pub(crate) async fn run(&self, args: &[&str], limit: usize) -> Result<(i32, String), String> {
+        self.run_with_input(args, limit, None).await
+    }
+
+    pub(crate) async fn run_with_input(
+        &self,
+        args: &[&str],
+        limit: usize,
+        input: Option<&[u8]>,
+    ) -> Result<(i32, String), String> {
         let mut command = Command::new(&self.executable);
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
@@ -44,13 +56,23 @@ impl Git {
             .args([
                 "--no-optional-locks",
                 "--no-pager",
-                "--literal-pathspecs",
                 "-c",
                 "core.fsmonitor=false",
             ])
-            .args(&self.overrides)
+            .args(&self.overrides);
+        if input.is_none() {
+            command.arg("--literal-pathspecs");
+        } else {
+            // check-ignore rejects pathspec magic, including the literal flag.
+            command.env_remove("GIT_LITERAL_PATHSPECS");
+        }
+        command
             .args(args)
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stderr(Stdio::null())
             .stdout(Stdio::piped())
             .kill_on_drop(true);
@@ -59,14 +81,29 @@ impl Git {
             .map_err(|e| format!("Could not start Git: {e}"))?;
         let stdout = child.stdout.take().ok_or("Git output is unavailable")?;
         let mut bytes = Vec::new();
-        stdout
-            .take((limit + 1) as u64)
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(|e| format!("Could not read Git output: {e}"))?;
-        if bytes.len() > limit {
-            return Err("Git output exceeds the size limit.".into());
-        }
+        let stdin = child.stdin.take();
+        let write = async move {
+            if let (Some(mut stdin), Some(input)) = (stdin, input) {
+                if let Err(error) = stdin.write_all(input).await {
+                    if error.kind() != std::io::ErrorKind::BrokenPipe {
+                        return Err(error.to_string());
+                    }
+                }
+            }
+            Ok::<(), String>(())
+        };
+        let read = async {
+            stdout
+                .take((limit + 1) as u64)
+                .read_to_end(&mut bytes)
+                .await
+                .map_err(|e| format!("Could not read Git output: {e}"))?;
+            if bytes.len() > limit {
+                return Err("Git output exceeds the size limit.".into());
+            }
+            Ok(())
+        };
+        tokio::try_join!(write, read)?;
         let status = child
             .wait()
             .await
@@ -82,7 +119,7 @@ impl Git {
         }
     }
 
-    pub(crate) async fn open(path: &str) -> Result<Self, String> {
+    pub(crate) fn new(path: &str) -> Result<Self, String> {
         let cwd = crate::platform::project_directory(Path::new(path))?;
         let name = if cfg!(windows) { "git.exe" } else { "git" };
         let path = std::env::var_os("PATH").unwrap_or_default();
@@ -91,11 +128,15 @@ impl Git {
             .map(|path| path.join(name))
             .find(|path| crate::platform::runnable(path))
             .ok_or("Git was not found on Agentrance’s PATH")?;
-        let mut git = Self {
+        Ok(Self {
             executable,
             cwd,
             overrides: Vec::new(),
-        };
+        })
+    }
+
+    pub(crate) async fn open(path: &str) -> Result<Self, String> {
+        let mut git = Self::new(path)?;
         // Status and diff can run configured clean filters when inspecting the
         // worktree. Disable them, along with external diff and text conversion.
         let (code, keys) = git

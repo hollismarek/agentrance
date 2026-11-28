@@ -4,8 +4,8 @@ import type {SourceToken} from '../sourceHighlight';
 
 export type ProjectFileLocation={path:string;line:number};
 
-export function ProjectFileView({project,location,onBack}:{
- project:string;location:ProjectFileLocation;onBack:()=>void;
+export function ProjectFileView({project,location,onBack,headingId='git-diff-title',backLabel='Back to diff'}:{
+ project:string;location:ProjectFileLocation;onBack:()=>void;headingId?:string;backLabel?:string;
 }){
  const [text,setText]=useState<string|null>(null);
  const [error,setError]=useState('');
@@ -37,8 +37,8 @@ export function ProjectFileView({project,location,onBack}:{
  const requestedLine=Number(jump);
  const validLine=!!lines&&Number.isInteger(requestedLine)&&requestedLine>=1&&requestedLine<=lines.length;
  return <>
-  <div className="git-diff-heading"><h2 id="git-diff-title">Working file</h2>
-   <button ref={back} type="button" onClick={onBack}>Back to diff</button></div>
+  <div className="git-diff-heading"><h2 id={headingId}>Working file</h2>
+   <button ref={back} type="button" onClick={onBack}>{backLabel}</button></div>
   <p className="project-file-path" title={project}>{location.path}</p>
   {lines&&<form className="git-diff-controls" onSubmit={event=>{event.preventDefault();if(validLine){if(requestedLine===line)target.current?.scrollIntoView?.({block:'center'});else setLine(requestedLine)}}}>
    <label>Go to line <input type="number" min={1} max={lines.length} value={jump} onChange={event=>setJump(event.target.value)}/></label>

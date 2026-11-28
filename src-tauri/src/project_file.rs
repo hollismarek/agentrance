@@ -7,22 +7,28 @@ use std::{
 const MAX_BYTES: usize = 256 * 1024;
 const MAX_LINES: usize = 5_000;
 
-fn working_file(project: &str, file: &str) -> Result<(PathBuf, fs::Metadata), String> {
-    let relative = Path::new(file);
-    if file.is_empty()
-        || !relative
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
+pub(crate) fn project_path(project: &str, relative: &str) -> Result<(PathBuf, PathBuf), String> {
+    let relative = Path::new(relative);
+    if !relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
     {
+        return Err("Choose a path inside the project.".into());
+    }
+    let root = PathBuf::from(crate::platform::project_directory(Path::new(project))?);
+    let path = dunce::canonicalize(root.join(relative))
+        .map_err(|error| format!("Could not locate the project path: {error}"))?;
+    if !path.starts_with(&root) {
+        return Err("The path points outside the project.".into());
+    }
+    Ok((root, path))
+}
+
+fn working_file(project: &str, file: &str) -> Result<(PathBuf, fs::Metadata), String> {
+    if file.is_empty() {
         return Err("Choose a file inside the project.".into());
     }
-    let root = crate::platform::project_directory(Path::new(project))?;
-    let root = Path::new(&root);
-    let path = dunce::canonicalize(root.join(relative))
-        .map_err(|error| format!("Could not locate the working file: {error}"))?;
-    if !path.starts_with(root) {
-        return Err("The file points outside the project.".into());
-    }
+    let (_, path) = project_path(project, file)?;
     let metadata = fs::metadata(&path)
         .map_err(|error| format!("Could not inspect the working file: {error}"))?;
     if !metadata.is_file() {

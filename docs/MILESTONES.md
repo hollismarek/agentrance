@@ -8,13 +8,13 @@ SQLite stores activity and permission events with timestamps; existing rows rema
 
 Validation: activity reducer tests, database migration/replay tests, TypeScript compilation, and Rust checks pass. Automated browser verification was skipped at the user's request; tests/activity-preview.html and tests/activity-browser.mjs provide an optional local fixture. The user has tried the Tauri app directly. Actual output visibility and timing depend on the provider's ACP reports.
 
-## Next: repository inspection workspace (planned)
+## Repository inspection workspace
 
-1. **Project file browser:** lazy directory listing rooted in each session's configured project. Canonicalize paths and enforce containment, including symlinks. Respect hidden/ignored paths by default, with explicit visibility settings. Directory entries remain display data; selecting a file never executes it.
+1. **Project file browser:** Menu → Project files provides lazy directory listing rooted in each session's configured project. Canonicalize paths and enforce containment, including symlinks. Respect hidden/ignored paths by default, with explicit visibility settings. Directory entries remain display data; selecting a file never executes it.
 2. **Read-only code viewer:** bounded reads, line numbers and Go to line are implemented from the Git diff viewer. Syntax highlighting is implemented for common source files. File tabs and search are planned. Handle binary, large, missing, and non-UTF-8 files explicitly. Open tool-reported locations only after root validation; require an explicit choice for files outside the project. No save/edit commands.
 3. **Diff viewer:** unified local Git diffs are implemented. Planned follow-ups include side-by-side viewing and comparison with ACP diff content. Distinguish provider-proposed changes from filesystem changes, mark stale snapshots, and link validated paths back to the code viewer. No apply, stage, or revert actions.
 
-Use the existing single window: separate collapsible project panel alongside the conversation area, and a resizable inspection area; retain the conversation/provider rail for history and follow the focused conversation’s project in split panes. Test containment and symlink escapes, large/binary files, line navigation, diff additions/deletions, and independent pane selection before committing this milestone.
+A persistent collapsible project panel and resizable inspection area remain planned; retain the conversation/provider rail for history and follow the focused conversation’s project in split panes. Test containment and symlink escapes, large/binary files, line navigation, diff additions/deletions, and independent pane selection before committing this milestone.
 
 ## Remaining original v0.1 scope
 
