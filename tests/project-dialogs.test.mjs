@@ -343,6 +343,13 @@ test('Git diff switches sources and keeps file navigation pinned to the resolved
   await act(async()=>document.querySelector('.patch-open-line').click());
   assert.deepEqual(calls.at(-1),['read_project_file',{project:'/project',file:'one.txt'}]);
   assert.match(document.querySelector('.project-file-line[data-selected]').textContent,/second line/);
+  const fullScreen=document.querySelector('.project-file-actions button[aria-expanded]');
+  await act(async()=>fullScreen.click());
+  assert.equal(fullScreen.textContent,'Exit full screen');
+  assert.ok(document.querySelector('.project-file-view[data-expanded]'));
+  await act(async()=>fullScreen.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})));
+  assert.equal(document.querySelector('.project-file-view[data-expanded]'),null);
+  assert.ok(document.querySelector('.project-file-text'));
   await act(async()=>document.querySelector('.project-file-text').dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})));
   assert.equal(document.querySelector('.project-file-text'),null);
   assert.equal(document.querySelector('.git-diff-files button[aria-current]').title,'one.txt');
@@ -412,10 +419,10 @@ test('project files browse one directory and open a file in the shared viewer',a
  const calls=[];
  globalThis.__projectTest.invoke=async(command,args)=>{
   calls.push([command,args]);
-  if(command==='read_project_file')return 'fn example() {}';
+  if(command==='read_project_file')return args.file.endsWith('.md')?'# Notes\n\n![diagram](https://example.invalid/diagram.png)\n\n<script>bad()</script>':'fn example() {}';
   assert.equal(command,'list_project_directory');
   return {project:'/project',entries:args.directory?
-   [{name:'main.rs',directory:false}]:[{name:'src',directory:true}]};
+   [{name:'main.rs',directory:false},{name:'readme.md',directory:false}]:[{name:'src',directory:true}]};
  };
  const click=label=>act(async()=>{
   const button=[...document.querySelectorAll('button')].find(node=>node.textContent===label);
@@ -434,6 +441,18 @@ test('project files browse one directory and open a file in the shared viewer',a
   assert.match(document.querySelector('.project-file-text').textContent,/fn example/);
   await click('Close file');
   assert.equal(document.querySelector('.project-file-text'),null);
+  await click('readme.md');
+  assert.match(document.querySelector('.project-file-text').textContent,/# Notes/);
+  await click('Preview Markdown');
+  const preview=document.querySelector('.project-markdown-preview');
+  assert.equal(preview.querySelector('h1').textContent,'Notes');
+  assert.equal(preview.querySelector('img,script'),null);
+  await click('Full screen');
+  assert.ok(document.querySelector('.project-file-view[data-expanded] .project-markdown-preview'));
+  await click('Show source');
+  assert.match(document.querySelector('.project-file-view[data-expanded] .project-file-text').textContent,/# Notes/);
+  await click('Exit full screen');
+  await click('Close file');
   await click('Project root');
   const toggle=document.querySelector('input[type="checkbox"]');
   await act(async()=>toggle.click());

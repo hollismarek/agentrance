@@ -486,7 +486,8 @@ html,body,#root{overflow:clip}
 .git-diff-controls{margin-top:8px}
 .git-diff-controls label{display:flex;align-items:center;gap:6px}
 .git-diff-controls select,.git-diff-controls input{padding:4px 6px}
-.git-diff-controls input{width:min(240px,54vw)}
+.git-diff-controls input:not([type=checkbox]){width:min(240px,54vw)}
+.git-diff-controls input[type=checkbox]{width:auto;margin:0;padding:0;flex:none}
 .git-diff-commit,.git-diff-file h3{overflow-wrap:anywhere}
 .git-diff-grid{display:grid;grid-template-columns:minmax(130px,1fr) minmax(0,3fr);gap:12px;margin-top:12px;min-height:0;max-height:62vh}
 .git-diff-files,.git-diff-file{min-height:0;overflow:auto;border:1px solid var(--border);border-radius:6px}
@@ -519,3 +520,15 @@ html,body,#root{overflow:clip}
 .project-breadcrumbs button{padding:4px 7px;overflow-wrap:anywhere}
 .project-browser-grid{min-height:220px}
 .project-browser-file{padding:8px}
+
+.project-file-view{display:flex;flex-direction:column;min-width:0;min-height:0}
+.project-file-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.project-file-actions button{padding:4px 8px}
+.project-markdown-preview{overflow:auto;min-height:0;max-height:70vh;margin-top:10px;padding:8px 14px;border:1px solid var(--border);border-radius:6px}
+.git-diff-dialog:has(.project-file-view[data-expanded]){width:100vw;height:100vh;max-height:none;border-radius:0}
+.git-diff-dialog:has(.project-file-view[data-expanded]) .project-file-view[data-expanded]{flex:1}
+.project-file-view[data-expanded] :is(.project-file-text,.project-markdown-preview){flex:1;max-height:none}
+.project-browser:has(.project-file-view[data-expanded]) > :not(.project-browser-grid),
+.project-browser:has(.project-file-view[data-expanded]) .git-diff-files{display:none}
+.project-browser:has(.project-file-view[data-expanded]) .project-browser-grid{display:flex;flex:1;min-height:0;max-height:none;margin-top:0}
+.project-browser:has(.project-file-view[data-expanded]) .project-browser-file{display:flex;flex:1;border:0;padding:0}
