@@ -42,6 +42,8 @@ implemented.
   the provider's saved-session capabilities.
 - Read-only Git diffs for staged changes, unstaged changes, and individual commits.
 - Browse project folders with hidden and Git-ignored entries filtered by default.
+- Preview PNG, JPEG, GIF, WebP, SVG, ICO, and PNG-backed ICNS images in the
+  project browser or from a Git diff.
 - Open the current working file from a diff or the project browser, with syntax highlighting, line numbers and Go to line.
 - Session usage showing provider-reported context occupancy and cumulative cost.
 - Connection details for provider-advertised capabilities, current session

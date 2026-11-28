@@ -19,6 +19,7 @@ base64 = "0.22"
 tauri-plugin-dialog = "2"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 arboard = { version = "3.6", default-features = false }

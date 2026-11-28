@@ -533,3 +533,8 @@ html,body,#root{overflow:clip}
 .project-browser:has(.project-file-view[data-expanded]) .git-diff-files{display:none}
 .project-browser:has(.project-file-view[data-expanded]) .project-browser-grid{display:flex;flex:1;min-height:0;max-height:none;margin-top:0}
 .project-browser:has(.project-file-view[data-expanded]) .project-browser-file{display:flex;flex:1;border:0;padding:0}
+
+.project-file-image{display:flex;align-items:center;justify-content:center;min-height:0;overflow:auto;padding:8px}
+.project-file-image img{display:block;max-width:100%;max-height:60vh;object-fit:contain}
+.project-file-view[data-expanded] .project-file-image{flex:1}
+.project-file-view[data-expanded] .project-file-image img{max-height:100%}

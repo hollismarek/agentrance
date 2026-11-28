@@ -3,12 +3,15 @@ import {invoke} from '@tauri-apps/api/core';
 import type {SourceToken} from '../sourceHighlight';
 import {AnswerMarkdown} from './AnswerMarkdown';
 
+type ProjectFile={kind:'text';text:string}|{kind:'image';src:string};
+
 export type ProjectFileLocation={path:string;line:number};
 
 export function ProjectFileView({project,location,onBack,headingId='git-diff-title',backLabel='Back to diff'}:{
  project:string;location:ProjectFileLocation;onBack:()=>void;headingId?:string;backLabel?:string;
 }){
- const [text,setText]=useState<string|null>(null);
+ const [content,setContent]=useState<ProjectFile|null>(null);
+ const text=content?.kind==='text'?content.text:null;
  const [error,setError]=useState('');
  const [highlighted,setHighlighted]=useState<SourceToken[][]|null>(null);
  const [line,setLine]=useState(location.line);
@@ -21,8 +24,8 @@ export function ProjectFileView({project,location,onBack,headingId='git-diff-tit
  useEffect(()=>{
   back.current?.focus();
   let active=true;
-  void invoke<string>('read_project_file',{project,file:location.path})
-   .then(value=>{if(active)setText(value)})
+  void invoke<ProjectFile>('read_project_file',{project,file:location.path})
+   .then(value=>{if(active)setContent(value)})
    .catch(reason=>{if(active)setError(String(reason))});
   return()=>{active=false};
  },[project,location.path]);
@@ -56,9 +59,12 @@ export function ProjectFileView({project,location,onBack,headingId='git-diff-tit
    <label>Go to line <input type="number" min={1} max={lines.length} value={jump} onChange={event=>setJump(event.target.value)}/></label>
    <button type="submit" disabled={!validLine}>Go</button>
   </form>}
-  {error?<p className="error" role="alert">{error}</p>:text===null?<p role="status">Loading working file…</p>:
+  {error?<p className="error" role="alert">{error}</p>:content===null?<p role="status">Loading working file…</p>:
+   content.kind==='image'?<div className="project-file-image">
+    <img src={content.src} alt={location.path} onError={()=>setError('Could not display the image preview.')}/>
+   </div>:
    text===''?<p role="status">This file is empty.</p>:
-   preview?<div className="project-markdown-preview" tabIndex={0} aria-label="Markdown preview"><AnswerMarkdown text={text}/></div>:
+   preview?<div className="project-markdown-preview" tabIndex={0} aria-label="Markdown preview"><AnswerMarkdown text={content.text}/></div>:
     <pre className="project-file-text" tabIndex={0} aria-label="Read-only source code"><code>{lines?.map((content,index)=>{
      const selected=index+1===line;
      return <span className="project-file-line" key={index} data-line={index+1} data-selected={selected||undefined} ref={selected?target:undefined}>

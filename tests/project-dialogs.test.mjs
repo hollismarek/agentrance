@@ -330,7 +330,7 @@ test('Git diff switches sources and keeps file navigation pinned to the resolved
    {status:args.source==='commit'?'D':'M',path:'one.txt'},{status:'A',path:'two.txt'},
   ]};
   if(command==='working_file_available')return workingFileAvailable;
-  if(command==='read_project_file')return 'header\r\nsecond line\r\nthird line';
+  if(command==='read_project_file')return {kind:'text',text:'header\r\nsecond line\r\nthird line'};
   assert.equal(command,'git_diff_file');
   return '@@ -4,0 +2 @@\n+'+args.file+'  \n';
  };
@@ -419,10 +419,13 @@ test('project files browse one directory and open a file in the shared viewer',a
  const calls=[];
  globalThis.__projectTest.invoke=async(command,args)=>{
   calls.push([command,args]);
-  if(command==='read_project_file')return args.file.endsWith('.md')?'# Notes\n\n![diagram](https://example.invalid/diagram.png)\n\n<script>bad()</script>':'fn example() {}';
+  if(command==='read_project_file'){
+   if(args.file.endsWith('.icns'))return {kind:'image',src:'data:image/png;base64,cHJldmlldw=='};
+   return {kind:'text',text:args.file.endsWith('.md')?'# Notes\n\n![diagram](https://example.invalid/diagram.png)\n\n<script>bad()</script>':'fn example() {}'};
+  }
   assert.equal(command,'list_project_directory');
   return {project:'/project',entries:args.directory?
-   [{name:'main.rs',directory:false},{name:'readme.md',directory:false}]:[{name:'src',directory:true}]};
+   [{name:'main.rs',directory:false},{name:'readme.md',directory:false},{name:'icon.icns',directory:false}]:[{name:'src',directory:true}]};
  };
  const click=label=>act(async()=>{
   const button=[...document.querySelectorAll('button')].find(node=>node.textContent===label);
@@ -454,6 +457,12 @@ test('project files browse one directory and open a file in the shared viewer',a
   await click('Exit full screen');
   await click('Close file');
   assert.equal(document.querySelector('.project-browser button[type=submit]').disabled,true);
+  await click('icon.icns');
+  assert.match(document.querySelector('.project-file-image img').src,/^data:image\/png/);
+  assert.equal(document.querySelector('.project-file-image img').alt,'src/icon.icns');
+  await click('Full screen');
+  assert.ok(document.querySelector('.project-file-view[data-expanded] img'));
+  await click('Close file');
   await click('← Back to project root');
   assert.equal(document.querySelector('.project-breadcrumbs [aria-current]').textContent,'Project root');
   const toggle=document.querySelector('input[type="checkbox"]');
