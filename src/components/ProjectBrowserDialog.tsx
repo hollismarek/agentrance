@@ -46,6 +46,7 @@ export default function ProjectBrowserDialog({initialProject,projects,onClose}:{
  }
  const path=project.trim();
  const directory=request?.directory??'';
+ const canOpenProject=absoluteProject(path)&&(!request||(!directory&&!!error));
  const parts=directory?directory.split('/'):[];
  return <div className="overlay help-overlay"><div className="history-dialog git-diff-dialog project-browser" ref={panel}
   role="dialog" aria-modal="true" aria-labelledby="project-browser-title" onKeyDown={event=>{
@@ -57,10 +58,10 @@ export default function ProjectBrowserDialog({initialProject,projects,onClose}:{
    }
   }}>
   <div className="git-diff-heading"><h2 id="project-browser-title">Project files</h2><button type="button" onClick={onClose}>Close</button></div>
-  <form onSubmit={event=>{event.preventDefault();if(absoluteProject(path))load({project:path,directory:'',showHidden})}}>
+  <form onSubmit={event=>{event.preventDefault();if(canOpenProject)load({project:path,directory:'',showHidden})}}>
    <ProjectField value={project} onChange={value=>{setProject(value);load(null)}} choices={projects}/>
    <div className="git-diff-controls">
-    <button type="submit" disabled={!absoluteProject(path)}>Open project</button>
+    <button type="submit" disabled={!canOpenProject}>Open project</button>
     <label><input type="checkbox" checked={showHidden} onChange={event=>{
      const checked=event.target.checked;
      setShowHidden(checked);
@@ -70,9 +71,11 @@ export default function ProjectBrowserDialog({initialProject,projects,onClose}:{
    </div>
   </form>
   {request&&<nav className="project-breadcrumbs" aria-label="Folder path">
-   <button type="button" disabled={!directory} onClick={()=>openFolder('')}>Project root</button>
-   {parts.map((part,index)=><button key={index} type="button" disabled={index===parts.length-1}
-    onClick={()=>openFolder(parts.slice(0,index+1).join('/'))}>{part}</button>)}
+   {directory?<button type="button" onClick={()=>openFolder('')}>← Back to project root</button>:
+    <span aria-current="location">Project root</span>}
+   {parts.map((part,index)=>index===parts.length-1?
+    <span key={index} aria-current="location">{part}</span>:
+    <button key={index} type="button" onClick={()=>openFolder(parts.slice(0,index+1).join('/'))}>{part}</button>)}
   </nav>}
   {request&&!listing&&!error&&<p role="status">Loading folder…</p>}
   {error&&<p className="error" role="alert">{error}</p>}

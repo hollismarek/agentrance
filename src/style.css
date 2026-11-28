@@ -517,7 +517,8 @@ html,body,#root{overflow:clip}
 .project-file-text :is(.hljs-comment,.hljs-doctag){color:var(--syntax-comment)}
 
 .project-breadcrumbs{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:10px}
-.project-breadcrumbs button{padding:4px 7px;overflow-wrap:anywhere}
+.project-breadcrumbs button{padding:4px 7px;overflow-wrap:anywhere;border-color:var(--strong-border)}
+.project-breadcrumbs [aria-current]{padding:4px 7px;overflow-wrap:anywhere;font-weight:600}
 .project-browser-grid{min-height:220px}
 .project-browser-file{padding:8px}
 

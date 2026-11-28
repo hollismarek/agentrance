@@ -453,7 +453,9 @@ test('project files browse one directory and open a file in the shared viewer',a
   assert.match(document.querySelector('.project-file-view[data-expanded] .project-file-text').textContent,/# Notes/);
   await click('Exit full screen');
   await click('Close file');
-  await click('Project root');
+  assert.equal(document.querySelector('.project-browser button[type=submit]').disabled,true);
+  await click('← Back to project root');
+  assert.equal(document.querySelector('.project-breadcrumbs [aria-current]').textContent,'Project root');
   const toggle=document.querySelector('input[type="checkbox"]');
   await act(async()=>toggle.click());
   assert.deepEqual(calls.at(-1),['list_project_directory',{project:'/project',directory:'',showHidden:true}]);
