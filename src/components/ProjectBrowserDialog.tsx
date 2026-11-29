@@ -5,7 +5,7 @@ import {ProjectField} from './ProjectField';
 import {ProjectFileView} from './ProjectFileView';
 
 type Entry={name:string;directory:boolean};
-type Listing={project:string;entries:Entry[]};
+type Listing={project:string;entries:Entry[];partial:boolean};
 type Request={project:string;directory:string;showHidden:boolean};
 
 export default function ProjectBrowserDialog({initialProject,projects,onClose}:{
@@ -52,7 +52,8 @@ export default function ProjectBrowserDialog({initialProject,projects,onClose}:{
   role="dialog" aria-modal="true" aria-labelledby="project-browser-title" onKeyDown={event=>{
    if(event.key==='Escape'){event.preventDefault();if(file)closeFile();else onClose()}
    if(event.key==='Tab'){
-    const controls=Array.from(panel.current?.querySelectorAll<HTMLElement>('input:not(:disabled),button:not(:disabled),[tabindex="0"]')??[]);
+    const visibleArea=panel.current?.querySelector('.project-file-view[data-expanded]')??panel.current;
+    const controls=Array.from(visibleArea?.querySelectorAll<HTMLElement>('input:not(:disabled),button:not(:disabled),[tabindex="0"]')??[]);
     if(event.shiftKey&&document.activeElement===controls[0]){event.preventDefault();controls.at(-1)?.focus()}
     else if(!event.shiftKey&&document.activeElement===controls.at(-1)){event.preventDefault();controls[0]?.focus()}
    }
@@ -79,9 +80,10 @@ export default function ProjectBrowserDialog({initialProject,projects,onClose}:{
   </nav>}
   {request&&!listing&&!error&&<p role="status">Loading folder…</p>}
   {error&&<p className="error" role="alert">{error}</p>}
+  {listing?.partial&&<p role="status">Showing a partial listing. This folder reached the browsing limit.</p>}
   {listing&&<div className="git-diff-grid project-browser-grid">
    <nav className="git-diff-files" aria-label="Files and folders">
-    {listing.entries.length===0&&<p>No visible files in this folder.</p>}
+    {listing.entries.length===0&&<p>{listing.partial?'No visible files in the entries scanned.':'No visible files in this folder.'}</p>}
     {listing.entries.map(entry=>{
      const relative=directory?`${directory}/${entry.name}`:entry.name;
      return <button key={entry.name} type="button" title={entry.name} aria-current={file===relative?'true':undefined}

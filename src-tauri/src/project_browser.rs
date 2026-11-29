@@ -6,6 +6,7 @@ use serde::Serialize;
 use std::{collections::HashSet, fs, path::Path};
 
 const ENTRY_LIMIT: usize = 4_000;
+const SCAN_LIMIT: usize = 8_000;
 
 #[derive(Serialize)]
 pub struct DirectoryEntry {
@@ -17,21 +18,23 @@ pub struct DirectoryEntry {
 pub struct ProjectDirectory {
     project: String,
     entries: Vec<DirectoryEntry>,
+    partial: bool,
 }
 
 fn list_directory(
     project: &str,
     directory: &str,
     show_hidden: bool,
+    scan_limit: usize,
 ) -> Result<ProjectDirectory, String> {
     let (root, folder) = project_path(project, directory)?;
     let contents = fs::read_dir(folder).map_err(|e| format!("Could not open the folder: {e}"))?;
     let mut entries = Vec::new();
+    let mut partial = false;
     for (index, entry) in contents.enumerate() {
-        if index >= ENTRY_LIMIT {
-            return Err(
-                "This folder has more than 4,000 entries. Choose a narrower project folder.".into(),
-            );
+        if index >= scan_limit {
+            partial = true;
+            break;
         }
         let entry = entry.map_err(|e| format!("Could not list the folder: {e}"))?;
         let Ok(name) = entry.file_name().into_string() else {
@@ -69,6 +72,7 @@ fn list_directory(
     Ok(ProjectDirectory {
         project: root.to_string_lossy().into_owned(),
         entries,
+        partial,
     })
 }
 
@@ -124,7 +128,7 @@ pub async fn list_project_directory(
 ) -> Result<ProjectDirectory, String> {
     let listed_directory = directory.clone();
     let mut result = tauri::async_runtime::spawn_blocking(move || {
-        list_directory(&project, &listed_directory, show_hidden)
+        list_directory(&project, &listed_directory, show_hidden, SCAN_LIMIT)
     })
     .await
     .map_err(|e| format!("Could not list the project folder: {e}"))??;
@@ -133,6 +137,10 @@ pub async fn list_project_directory(
             .await
             .map_err(|_| "Git took too long to check ignored paths")??;
     }
+    if result.entries.len() > ENTRY_LIMIT {
+        result.entries.truncate(ENTRY_LIMIT);
+        result.partial = true;
+    }
     Ok(result)
 }
 
@@ -140,6 +148,16 @@ pub async fn list_project_directory(
 mod tests {
     use super::*;
     use std::process::Command;
+
+    #[test]
+    fn scan_returns_results_seen_before_its_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("first.txt"), "content").unwrap();
+        fs::write(temp.path().join("second.txt"), "content").unwrap();
+        let listing = list_directory(temp.path().to_str().unwrap(), "", false, 1).unwrap();
+        assert!(listing.partial);
+        assert_eq!(listing.entries.len(), 1);
+    }
 
     #[tokio::test]
     async fn browses_one_folder_and_respects_git_ignores_and_containment() {

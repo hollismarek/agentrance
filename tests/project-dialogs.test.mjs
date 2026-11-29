@@ -424,7 +424,7 @@ test('project files browse one directory and open a file in the shared viewer',a
    return {kind:'text',text:args.file.endsWith('.md')?'# Notes\n\n![diagram](https://example.invalid/diagram.png)\n\n<script>bad()</script>':'fn example() {}'};
   }
   assert.equal(command,'list_project_directory');
-  return {project:'/project',entries:args.directory?
+  return {project:'/project',partial:!!args.directory,entries:args.directory?
    [{name:'main.rs',directory:false},{name:'readme.md',directory:false},{name:'icon.icns',directory:false}]:[{name:'src',directory:true}]};
  };
  const click=label=>act(async()=>{
@@ -439,6 +439,7 @@ test('project files browse one directory and open a file in the shared viewer',a
   assert.deepEqual(calls[0],['list_project_directory',{project:'/project',directory:'',showHidden:false}]);
   await click('src /');
   assert.deepEqual(calls.at(-1),['list_project_directory',{project:'/project',directory:'src',showHidden:false}]);
+  assert.match(document.body.textContent,/Showing a partial listing/);
   await click('main.rs');
   assert.deepEqual(calls.at(-1),['read_project_file',{project:'/project',file:'src/main.rs'}]);
   assert.match(document.querySelector('.project-file-text').textContent,/fn example/);
@@ -452,6 +453,16 @@ test('project files browse one directory and open a file in the shared viewer',a
   assert.equal(preview.querySelector('img,script'),null);
   await click('Full screen');
   assert.ok(document.querySelector('.project-file-view[data-expanded] .project-markdown-preview'));
+  const first=document.querySelector('.project-file-actions button');
+  const last=document.querySelector('.project-markdown-preview');
+  const tab=(from,shiftKey)=>act(async()=>{
+   from.focus();
+   from.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Tab',shiftKey,bubbles:true,cancelable:true}));
+  });
+  await tab(last,false);
+  assert.equal(document.activeElement,first);
+  await tab(first,true);
+  assert.equal(document.activeElement,last);
   await click('Show source');
   assert.match(document.querySelector('.project-file-view[data-expanded] .project-file-text').textContent,/# Notes/);
   await click('Exit full screen');
