@@ -542,3 +542,15 @@ html,body,#root{overflow:clip}
 .provider-error-summary{white-space:pre-wrap;overflow-wrap:anywhere}
 .provider-error-details summary{cursor:pointer;margin-top:6px}
 .provider-error-details pre{max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+
+.find-bar{display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:5px 8px}
+.find-bar input[type=search]{flex:1;min-width:90px;width:auto;margin:0;padding:4px 6px}
+.find-bar button,.session-find{padding:3px 7px;font-size:12px}
+.find-bar [role=status]{font-size:12px}
+.chat-turn[data-find-active]{box-shadow:inset 3px 0 var(--accent)}
+.project-file-line[data-find-active]{outline:1px solid var(--accent);outline-offset:-1px;background:var(--selected-bg)}
+
+.conversation-search-dialog{width:min(700px,92vw);max-height:88vh;overflow:auto}
+.conversation-search-results{list-style:none;padding:0}
+.conversation-search-results button{display:grid;gap:3px;width:100%;text-align:left;overflow-wrap:anywhere;margin-bottom:6px}
+.conversation-search-results small{color:var(--detail-text)}

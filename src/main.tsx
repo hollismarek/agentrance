@@ -26,6 +26,7 @@ import './style.css';
 import {type LayoutMode,type WorkspaceAction,paneCount} from './workspace';
 import {initialWorkspaces,workspacesReducer} from './namedWorkspaces';
 import {type Drafts} from './drafts';
+const ConversationSearchDialog=lazy(()=>import('./components/ConversationSearchDialog'));
 const ProjectBrowserDialog=lazy(()=>import('./components/ProjectBrowserDialog'));
 const GitDiffDialog=lazy(()=>import('./components/GitDiffDialog'));
 
@@ -35,6 +36,7 @@ function App() {
   const [comparison,setComparison]=useState(false);
   const [gitDiff,setGitDiff]=useState(false);
   const [projectFiles,setProjectFiles]=useState(false);
+  const [searchConversations,setSearchConversations]=useState(false);
   const [newSession,setNewSession]=useState(false);
   const [workspaces,dispatchWorkspaces]=useReducer(workspacesReducer,initialWorkspaces);
   const [workspaceDialog,setWorkspaceDialog]=useState<'new'|'edit'|null>(null);
@@ -84,7 +86,7 @@ function App() {
         onSwitch={id=>dispatchWorkspaces({type:'switch',id})} onCreate={()=>setWorkspaceDialog('new')} onEdit={()=>setWorkspaceDialog('edit')}/>
         {channel==='Development'&&<span className="development-badge">DEV</span>}</div><div className="header-actions">
         <button disabled={!recovery.ready||desk.starting||!providers.length} onClick={()=>{withSavedProviders(ready,needsSetup,()=>setSettings(true),()=>setComparison(true))}}>Compare…</button>
-        <label className="layout-label">Layout <select aria-label="Conversation layout" value={workspace.mode} onChange={e=>dispatch({type:'mode',mode:e.target.value as LayoutMode})}><option value="single">Single pane</option><option value="columns">Side by side</option><option value="rows">Stacked</option><option value="three">Three panes</option><option value="grid">Four panes (grid)</option></select></label><AppMenu onProjectFiles={recovery.ready?()=>setProjectFiles(true):undefined} onGitDiff={recovery.ready?()=>setGitDiff(true):undefined} onProviderSession={ready&&recovery.ready&&!desk.starting?()=>withSavedProviders(ready,needsSetup,()=>setSettings(true),()=>setProviderSessions(true)):undefined} onBackup={()=>setBackup(true)} settingsReady={ready} onSettings={()=>setSettings(true)} onHelp={()=>setHelp({topic:'start'})}/></div>
+        <label className="layout-label">Layout <select aria-label="Conversation layout" value={workspace.mode} onChange={e=>dispatch({type:'mode',mode:e.target.value as LayoutMode})}><option value="single">Single pane</option><option value="columns">Side by side</option><option value="rows">Stacked</option><option value="three">Three panes</option><option value="grid">Four panes (grid)</option></select></label><AppMenu onSearchConversations={recovery.ready?()=>setSearchConversations(true):undefined} onProjectFiles={recovery.ready?()=>setProjectFiles(true):undefined} onGitDiff={recovery.ready?()=>setGitDiff(true):undefined} onProviderSession={ready&&recovery.ready&&!desk.starting?()=>withSavedProviders(ready,needsSetup,()=>setSettings(true),()=>setProviderSessions(true)):undefined} onBackup={()=>setBackup(true)} settingsReady={ready} onSettings={()=>setSettings(true)} onHelp={()=>setHelp({topic:'start'})}/></div>
       </header>
       {backupProfile?.pending&&<div className="restore-notice">
         <span role="status">Restore or profile switch pending. Reopen Agentrance to apply it.</span>
@@ -113,6 +115,7 @@ function App() {
       initialProject={defaultProject(providers)} onClose={()=>setComparison(false)}
       onCompare={(text,attachments,cwd,selected)=>{setComparison(false);withSavedProviders(ready,needsSetup,()=>setSettings(true),()=>{recovery.rememberProject(cwd);void desk.compare(providersAtProject(selected,cwd),text,attachments,ids=>openInWorkspace(ids,cwd))})}}
       onExisting={(text,attachments,ids)=>{setComparison(false);void desk.compareExisting(ids,text,attachments)}}/>}
+    {searchConversations&&<Suspense fallback={null}><ConversationSearchDialog onClose={()=>setSearchConversations(false)} onOpen={session=>{setSearchConversations(false);void desk.open(session,ids=>openInWorkspace(ids,session.cwd))}}/></Suspense>}
     {projectFiles&&<Suspense fallback={null}><ProjectBrowserDialog initialProject={focusedProject||defaultProject(providers)} projects={projects} onClose={()=>setProjectFiles(false)}/></Suspense>}
     {gitDiff&&<Suspense fallback={null}><GitDiffDialog initialProject={focusedProject||defaultProject(providers)} projects={projects} onClose={()=>setGitDiff(false)}/></Suspense>}
     {help&&<HelpDialog initialTopic={help.topic} initialSessionId={help.sessionId} sessions={activeSessions} onClose={()=>setHelp(null)}/>}

@@ -1,4 +1,5 @@
-import React,{useMemo,useRef} from 'react';
+import React,{useEffect,useMemo,useRef,useState} from 'react';
+import {FindBar,useFind} from './FindBar';
 import {ProviderError} from './ProviderError';
 import {useTranscriptScroll,type TranscriptPositions} from '../useTranscriptScroll';
 import {PendingApprovals} from './PendingApprovals';
@@ -18,15 +19,28 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
   const {selection,model}=useMemo(()=>({selection:agentSelection(s.items),model:modelSelection(s.items)}),[s.items]);
   const activeAgent=agentName(selection),activeModel=agentName(model);
   const turns=useMemo(()=>conversationTurns(s.items,s.busy),[s.items,s.busy]);
+  const [finding,setFinding]=useState(false);
+  const findButton=useRef<HTMLButtonElement>(null);
+  const foundTurn=useRef<HTMLElement>(null);
+  const searchText=useMemo(()=>finding?turns.map(turn=>[turn.question,turn.answer,...turn.errors].join('\n')):[],[turns,finding]);
+  const find=useFind(searchText);
+  useEffect(()=>{
+    if(finding)foundTurn.current?.scrollIntoView?.({block:'center'});
+  },[finding,find.active,find.query]);
   const localPositions=useRef<TranscriptPositions>(new Map());
   const scroll=useTranscriptScroll(s.id,scrollPositions??localPositions.current);
-  return <article>
+  return <article onKeyDown={event=>{
+    if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='f'){
+      event.preventDefault();setFinding(true);
+    }
+  }}>
     <div className="pane-title">
       <div className="session-summary">
         <strong title={chatTitle(s)}>{chatTitle(s)}</strong>
         <small className="session-provider" title={s.provider}>{s.provider}</small>
         <small className="session-connection">{s.resuming ? 'Reconnecting…' : s.live ? 'Connected' : 'Saved history'}</small>
       </div>
+      <button ref={findButton} className="session-find" type="button" aria-label="Find in conversation" aria-expanded={finding} onClick={()=>setFinding(value=>!value)}>Find</button>
       <details className="session-details">
         <summary title="Show project, agent and model details" aria-label="Conversation details">Details</summary>
         <div className="session-details-body">
@@ -38,7 +52,8 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
         </div>
       </details>
     </div>
-    <div className="messages" ref={scroll.body} onScroll={scroll.onScroll}><div ref={scroll.content}>{turns.map(turn=><section className="chat-turn" key={turn.key}>
+    {finding&&<FindBar label="Find in conversation" find={find} onClose={()=>{setFinding(false);findButton.current?.focus()}}/>}
+    <div className="messages" ref={scroll.body} onScroll={scroll.onScroll}><div ref={scroll.content}>{turns.map((turn,index)=><section className="chat-turn" key={turn.key} data-find-active={finding&&find.active===index||undefined} ref={finding&&find.active===index?foundTurn:undefined}>
       {turn.question!==null&&<div className="message user"><div className="message-heading"><label>You</label><CopyButton text={turn.question} label="Copy question"/></div><div>{turn.question}</div></div>}
       {turn.answer&&<div className="message delta"><div className="message-heading"><label>{s.provider}</label><div className="message-actions"><CopyButton text={turn.answer} label="Copy answer" disabled={!turn.complete}/>{turn.question!==null&&<CopyButton text={questionAndAnswer(turn,s.provider)} label="Copy Q&A" disabled={!turn.complete}/>}</div></div><AnswerMarkdown text={turn.answer}/></div>}
       {turn.errors.map((error,i)=><div className="message error" key={i}><label>Error</label><ProviderError text={error}/></div>)}

@@ -38,6 +38,8 @@ implemented.
   defaults. Invalid folders keep the dialog and its prompt/attachments open.
 - Conversation scroll positions survive tab/pane switches during the app run;
   first opens start at the latest response and readers at the bottom follow updates.
+- Search saved conversations by title, provider, project, prompt, or reply.
+  Find within an open conversation or a source file.
 - SQLite conversation history, rename/delete, and continuation when supported by
   the provider's saved-session capabilities.
 - Read-only Git diffs for staged changes, unstaged changes, and individual commits.

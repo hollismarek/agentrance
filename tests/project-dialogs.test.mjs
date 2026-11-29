@@ -11,7 +11,7 @@ const old=keys.map(key=>Object.getOwnPropertyDescriptor(globalThis,key));
 Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true,ResizeObserver:class{observe(){}disconnect(){}}});
 const {createRoot}=await import('react-dom/client');
 test.after(()=>{dom.window.close();keys.forEach((key,i)=>{if(old[i])Object.defineProperty(globalThis,key,old[i]);else delete globalThis[key]})});
-const out=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`export {ProviderSessionsDialog} from './src/components/ProviderSessionsDialog';export {BackupDialog} from './src/components/BackupDialog';export {NewSessionDialog} from './src/components/NewSessionDialog';export {CompareDialog} from './src/components/CompareDialog';export {WorkspaceDialog} from './src/components/WorkspaceDialog';export {highlightSource} from './src/sourceHighlight';export {default as ProjectBrowserDialog} from './src/components/ProjectBrowserDialog';export {default as GitDiffDialog} from './src/components/GitDiffDialog';`},bundle:true,platform:'node',format:'cjs',external:['react'],write:false,plugins:[{name:'fake-tauri',setup(build){
+const out=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`export {ProviderSessionsDialog} from './src/components/ProviderSessionsDialog';export {BackupDialog} from './src/components/BackupDialog';export {NewSessionDialog} from './src/components/NewSessionDialog';export {CompareDialog} from './src/components/CompareDialog';export {WorkspaceDialog} from './src/components/WorkspaceDialog';export {highlightSource} from './src/sourceHighlight';export {default as ConversationSearchDialog} from './src/components/ConversationSearchDialog';export {SessionPane} from './src/components/SessionPane';export {default as ProjectBrowserDialog} from './src/components/ProjectBrowserDialog';export {default as GitDiffDialog} from './src/components/GitDiffDialog';`},bundle:true,platform:'node',format:'cjs',external:['react'],write:false,plugins:[{name:'fake-tauri',setup(build){
  build.onResolve({filter:/^@tauri-apps\//},args=>({path:args.path,namespace:'fake-tauri'}));
  build.onLoad({filter:/.*/,namespace:'fake-tauri'},()=>({contents:`export const invoke=(...args)=>globalThis.__projectTest.invoke(...args);export const open=(...args)=>globalThis.__projectTest.open(...args);export const save=(...args)=>globalThis.__projectTest.save(...args);`}));
 }}]});
@@ -348,7 +348,7 @@ test('Git diff switches sources and keeps file navigation pinned to the resolved
   await act(async()=>document.querySelector('.patch-open-line').click());
   assert.deepEqual(calls.at(-1),['read_project_file',{project:'/project',file:'one.txt'}]);
   assert.match(document.querySelector('.project-file-line[data-selected]').textContent,/second line/);
-  const fullScreen=document.querySelector('.project-file-actions button[aria-expanded]');
+  const fullScreen=[...document.querySelectorAll('.project-file-actions button')].find(button=>button.textContent==='Full screen');
   await act(async()=>fullScreen.click());
   assert.equal(fullScreen.textContent,'Exit full screen');
   assert.ok(document.querySelector('.project-file-view[data-expanded]'));
@@ -448,6 +448,9 @@ test('project files browse one directory and open a file in the shared viewer',a
   await click('main.rs');
   assert.deepEqual(calls.at(-1),['read_project_file',{project:'/project',file:'src/main.rs'}]);
   assert.match(document.querySelector('.project-file-text').textContent,/fn example/);
+  await click('Find in file');
+  await type(document.querySelector('input[type=search]'),'EXAMPLE');
+  assert.match(document.querySelector('.project-file-line[data-find-active]').textContent,/fn example/);
   await click('Close file');
   assert.equal(document.querySelector('.project-file-text'),null);
   await click('readme.md');
@@ -484,5 +487,48 @@ test('project files browse one directory and open a file in the shared viewer',a
   const toggle=document.querySelector('input[type="checkbox"]');
   await act(async()=>toggle.click());
   assert.deepEqual(calls.at(-1),['list_project_directory',{project:'/project',directory:'',showHidden:true}]);
+ }finally{await act(async()=>root.unmount())}
+});
+
+test('saved conversation search submits the query and opens the selected result',async()=>{
+ const root=createRoot(document.getElementById('root'));
+ const session={id:'archived-chat',title:'Old review',cwd:'/other/project',provider:'Kiro'};
+ const opened=[];
+ globalThis.__projectTest.invoke=async(command,args)=>{
+  assert.equal(command,'search_conversations');
+  assert.deepEqual(args,{query:'build issue'});
+  return {hits:[{session,snippet:'I found the build issue.'}],limited:false};
+ };
+ try{
+  await act(async()=>root.render(React.createElement(module.exports.ConversationSearchDialog,{onClose(){},onOpen:s=>opened.push(s)})));
+  await type(document.querySelector('input[type=search]'),'build issue');
+  await act(async()=>document.querySelector('button[type=submit]').click());
+  const result=document.querySelector('.conversation-search-results button');
+  assert.match(result.textContent,/I found the build issue/);
+  await act(async()=>result.click());
+  assert.deepEqual(opened,[session]);
+ }finally{await act(async()=>root.unmount())}
+});
+
+test('finding within a conversation navigates matching turns case-insensitively',async()=>{
+ const root=createRoot(document.getElementById('root'));
+ const session={id:'chat',title:'Review',cwd:'/project',provider:'Kiro',live:true,busy:false,items:[
+  {kind:'user',data:'Issue one'},
+  {kind:'delta',data:'Response'},
+  {kind:'user',data:'Another question'},
+  {kind:'delta',data:'Second issue'},
+ ]};
+ try{
+  await act(async()=>root.render(React.createElement(module.exports.SessionPane,{
+   session,resumeAvailable:true,onHelp(){},onModel(){},onAgent(){},onResume(){},onPermission(){},onCancel(){},
+  })));
+  await act(async()=>document.querySelector('.session-find').click());
+  await type(document.querySelector('input[type=search]'),'ISSUE');
+  assert.match(document.querySelector('[data-find-active]').textContent,/Issue one/);
+  assert.equal(document.querySelector('.find-bar [role=status]').textContent,'1 of 2');
+  const next=[...document.querySelectorAll('.find-bar button')].find(button=>button.textContent==='Next');
+  await act(async()=>next.click());
+  assert.match(document.querySelector('[data-find-active]').textContent,/Second issue/);
+  assert.equal(document.querySelector('.find-bar [role=status]').textContent,'2 of 2');
  }finally{await act(async()=>root.unmount())}
 });

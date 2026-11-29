@@ -18,6 +18,7 @@ mod project_brief;
 mod git_diff;
 mod project_file;
 mod project_browser;
+mod history_search;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -586,6 +587,7 @@ fn main() {
             project_file::read_project_file,
             project_file::working_file_available,
             project_browser::list_project_directory,
+            history_search::search_conversations,
             app_channel,
             discover_providers,
             load_provider_settings,
