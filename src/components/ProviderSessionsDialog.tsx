@@ -95,7 +95,7 @@ export function ProviderSessionsDialog({providers,selected,workspaceProject,proj
       </div>}
     </fieldset>
     {busy&&<p role="status">Contacting provider…</p>}
-    {error&&<p role="alert" className="error">{error}</p>}
+    {error&&<div role="alert" className="error"><ProviderError text={error}/></div>}
     <div className="dialog-actions"><button disabled={busy} onClick={onClose}>Close</button></div>
   </div></div>;
 }

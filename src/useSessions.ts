@@ -8,7 +8,7 @@ import type {Attachment} from './attachments';
 import type {ActivityEvent} from './activity';
 import {mergeEvents,connectionIsLive} from './sessionEvents';
 import type {Provider, SavedSession, Session} from './types';
-export function useSessions(onError: (message:string) => void) {
+export function useSessions(onError: (message:string|string[]) => void) {
   const [sessions,setSessions] = useState<Session[]>([]);
   const [past,setPast] = useState<SavedSession[]>([]);
   const [starting,setStarting] = useState(false);
@@ -102,7 +102,7 @@ export function useSessions(onError: (message:string) => void) {
       const results=await Promise.allSettled(providers.map(fresh));
       const ids=results.flatMap(r => r.status === 'fulfilled' ? [r.value] : []);
       const errors=startupErrors(results,providers);
-      if(errors.length)onError(errors.join('\n'));
+      if(errors.length)onError([...errors]);
       const labels=Object.fromEntries(results.flatMap((r,i)=>r.status==='fulfilled'?[[r.value,providers[i].name]]:[]));
       if(ids.length)onOpened(ids);
       await send(ids,question,attachments,labels,errors);
@@ -132,7 +132,7 @@ export function useSessions(onError: (message:string) => void) {
       if(unavailable)errors.push(`${labels[id]}: ${unavailable}`);
       else available.push(id);
     }
-    if(errors.length)onError(errors.join('\n'));
+    if(errors.length)onError([...errors]);
     await send(available,question,attachments,labels,errors);
   }
   async function restore(ids:string[]):Promise<string[]> {

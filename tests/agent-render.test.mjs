@@ -241,3 +241,10 @@ test('provider errors show readable messages and preserve original RPC details',
  assert.match(html,/UsageLimitReachedError/);
  assert.doesNotMatch(render('Could not read {file}'),/<details/);
 });
+
+test('provider startup stderr stays under Technical details',()=>{
+ const html=module.exports.renderProviderError('Provider exited. Sign in and retry.\nProvider diagnostics (stderr, last 8192 bytes):\nverbose log');
+ assert.match(html.split('<details')[0],/Sign in and retry/);
+ assert.doesNotMatch(html.split('<details')[0],/verbose log/);
+ assert.match(html,/<details[^>]*><summary>Technical details<\/summary>[\s\S]*verbose log/);
+});

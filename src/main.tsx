@@ -42,7 +42,7 @@ function App() {
   const workspace=active.layout;
   const dispatch=(action:WorkspaceAction)=>dispatchWorkspaces({type:'layout',id:active.id,action});
   const openInWorkspace=(ids:string[],project?:string)=>dispatchWorkspaces({type:'open',id:active.id,ids,project});
-  const [error,setError] = useState('');
+  const [error,setError] = useState<string|string[]>('');
   const [help,setHelp]=useState<{topic:HelpTopic;sessionId?:string}|null>(null);
   const [providerSessions,setProviderSessions]=useState(false);
   const [backup,setBackup]=useState(false);
@@ -90,7 +90,7 @@ function App() {
         <span role="status">Restore or profile switch pending. Reopen Agentrance to apply it.</span>
         <button disabled={cancellingRestore} onClick={()=>void cancelRestore()}>Cancel restore</button>
       </div>}
-      {error && <div role="alert" className="error"><button onClick={() => setError('')}>Dismiss</button><ProviderError text={error}/></div>}
+      {error && <div role="alert" className="error"><button onClick={() => setError('')}>Dismiss</button>{(typeof error==='string'?[error]:error).map((text,index)=><ProviderError key={index} text={text}/>)}</div>}
       <WorkspaceLayout workspaceId={active.id} workspace={workspace} dispatch={dispatch} desk={desk} providers={providers} drafts={drafts} setDrafts={setDrafts} onHelp={(id,topic)=>setHelp({topic:topic??'models',sessionId:id})}/>
     </main>
     {workspaceDialog&&<WorkspaceDialog entry={workspaceDialog==='edit'?active:undefined} entries={workspaces.entries} projects={projects}

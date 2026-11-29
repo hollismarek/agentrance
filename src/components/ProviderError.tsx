@@ -13,8 +13,9 @@ function rpcMessage(line:string):string|null {
 }
 
 export function ProviderError({text}:{text:string}){
- let structured=false;
- const summary=text.split('\n').map(line=>{
+ const diagnostics=text.search(/\nProvider diagnostics \(stderr, last \d+ bytes\):\n/);
+ let structured=diagnostics>=0;
+ const summary=(diagnostics<0?text:text.slice(0,diagnostics)).split('\n').map(line=>{
   const decoded=rpcMessage(line);
   if(decoded===null)return line;
   structured=true;

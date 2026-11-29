@@ -217,6 +217,11 @@ test('provider session picker pages through the project and opens only the selec
   assert.equal(opened.length,0);
   await click('Second chat');
   assert.deepEqual(opened,[[{...provider,cwd:'/original'},'second','Second chat']]);
+  globalThis.__projectTest.invoke=async()=>{throw JSON.stringify({code:-32000,message:'Sign in before listing sessions',data:{requestId:'list-test'}})};
+  await click('Find sessions');
+  const alert=document.querySelector('[role="alert"]');
+  assert.equal(alert.querySelector('.provider-error-summary').textContent,'Sign in before listing sessions');
+  assert.match(alert.querySelector('details').textContent,/list-test/);
  }finally{await act(async()=>root.unmount())}
 });
 
