@@ -12,6 +12,7 @@ import {useWorkspaceRecovery} from './useWorkspaceRecovery';
 import {AppMenu} from './components/AppMenu';
 import {ProviderSessionsDialog} from './components/ProviderSessionsDialog';
 import {BackupDialog,type BackupProfileStatus} from './components/BackupDialog';
+import {ProviderError} from './components/ProviderError';
 import {HelpDialog,type HelpTopic} from './components/HelpDialog';
 import {Sidebar} from './components/Sidebar';
 import {CompareDialog} from './components/CompareDialog';
@@ -89,7 +90,7 @@ function App() {
         <span role="status">Restore or profile switch pending. Reopen Agentrance to apply it.</span>
         <button disabled={cancellingRestore} onClick={()=>void cancelRestore()}>Cancel restore</button>
       </div>}
-      {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Dismiss</button></div>}
+      {error && <div role="alert" className="error"><button onClick={() => setError('')}>Dismiss</button><ProviderError text={error}/></div>}
       <WorkspaceLayout workspaceId={active.id} workspace={workspace} dispatch={dispatch} desk={desk} providers={providers} drafts={drafts} setDrafts={setDrafts} onHelp={(id,topic)=>setHelp({topic:topic??'models',sessionId:id})}/>
     </main>
     {workspaceDialog&&<WorkspaceDialog entry={workspaceDialog==='edit'?active:undefined} entries={workspaces.entries} projects={projects}

@@ -1,4 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
+import {ProviderError} from './ProviderError';
 import {invoke} from '@tauri-apps/api/core';
 import type {Provider} from '../types';
 import {absoluteProject} from '../projects';

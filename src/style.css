@@ -538,3 +538,7 @@ html,body,#root{overflow:clip}
 .project-file-image img{display:block;max-width:100%;max-height:60vh;object-fit:contain}
 .project-file-view[data-expanded] .project-file-image{flex:1}
 .project-file-view[data-expanded] .project-file-image img{max-height:100%}
+
+.provider-error-summary{white-space:pre-wrap;overflow-wrap:anywhere}
+.provider-error-details summary{cursor:pointer;margin-top:6px}
+.provider-error-details pre{max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}

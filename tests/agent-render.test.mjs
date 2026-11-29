@@ -16,6 +16,7 @@ import {Sidebar} from './src/components/Sidebar';
 import {Composer} from './src/components/Composer';
 import {CompareDialog} from './src/components/CompareDialog';
 import {AppMenu} from './src/components/AppMenu';
+import {ProviderError} from './src/components/ProviderError';
 import {PermissionDetails} from './src/components/PermissionDetails';
 import {ProviderSettings} from './src/components/ProviderSettings';
 import {WorkspaceLayout} from './src/components/WorkspaceLayout';
@@ -33,6 +34,7 @@ export function renderPending(live=true){
  const s={...session,live,items:[{kind:'permission',data:{request:8,params:{toolCall:{toolCallId:'approval',title:'Read project'},options:[{optionId:'yes',kind:'allow_once',name:'Allow once'}]}}}]};
  return renderToStaticMarkup(<SessionPane session={s} onHelp={()=>{}} onAgent={()=>{}} onModel={()=>{}} onPermission={async()=>{}} onCancel={()=>{}} onResume={()=>{}} resumeAvailable={true}/>);
 }
+export function renderProviderError(text){return renderToStaticMarkup(<ProviderError text={text}/>)}
 export function renderCompare(){return renderToStaticMarkup(<CompareDialog providers={[]} onClose={()=>{}} onCompare={()=>{}}/>)}
 export function renderSetup(){return renderToStaticMarkup(<ProviderSettings providers={[{id:'test',name:'Test CLI',executable:'test',args:['one argument with spaces','--flag'],env:{PATH:'/configured/bin'},cwd:''}]} onSave={async()=>{}} onClose={()=>{}}/>)}
 export function renderPermission(params){return renderToStaticMarkup(<PermissionDetails params={params} provider="Generic ACP"/>)}
@@ -225,4 +227,17 @@ test('session usage displays the latest ACP totals and distinguishes saved repor
  assert.match(renderUsage([handshake('active'),latest],false),/Last recorded ACP usage report/);
  assert.match(renderUsage([]),/No ACP usage update has been received/);
  assert.match(renderFourPanes(),/Session usage…/);
+});
+
+test('provider errors show readable messages and preserve original RPC details',()=>{
+ const raw=JSON.stringify({code:-32000,data:{errorType:'UsageLimitReachedError',requestId:'example'},message:"You've reached your monthly usage limit."});
+ const render=module.exports.renderProviderError;
+ const html=render('Kiro: '+raw+'\nCopilot: connection closed');
+ const summary=html.split('<details')[0];
+ assert.match(summary,/Kiro: You.*reached your monthly usage limit/);
+ assert.match(summary,/Copilot: connection closed/);
+ assert.doesNotMatch(summary,/UsageLimitReachedError/);
+ assert.match(html,/Technical details/);
+ assert.match(html,/UsageLimitReachedError/);
+ assert.doesNotMatch(render('Could not read {file}'),/<details/);
 });
