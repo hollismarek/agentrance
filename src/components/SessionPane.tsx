@@ -12,18 +12,30 @@ import {agentSelection,agentName,modelSelection} from '../agents';
 import {AgentSelector} from './AgentSelector';
 import {chatTitle} from '../history';
 import {ErrorBoundary} from './ErrorBoundary';
-export function SessionPane({session:s, onPermission, onCancel, onResume, resumeAvailable, onAgent, onModel, onHelp, onConnectionDetails, onUsage, children,scrollPositions}: {
+export type ConversationFindRequest={sessionId:string;query:string;turn:number};
+
+export function SessionPane({session:s, onPermission, onCancel, onResume, resumeAvailable, onAgent, onModel, onHelp, onConnectionDetails, onUsage, findRequest, onFindHandled, children,scrollPositions}: {
   scrollPositions?:TranscriptPositions;
+  findRequest?:ConversationFindRequest; onFindHandled?:()=>void;
   children?:React.ReactNode; onHelp:()=>void; onConnectionDetails?:()=>void; onUsage?:()=>void; onModel:(id:string)=>void; onAgent:(id:string)=>void; session: Session; onResume: () => void; resumeAvailable: boolean; onPermission: (request: unknown, option: string | null) => Promise<void>; onCancel: () => void;
 }) {
   const {selection,model}=useMemo(()=>({selection:agentSelection(s.items),model:modelSelection(s.items)}),[s.items]);
   const activeAgent=agentName(selection),activeModel=agentName(model);
   const turns=useMemo(()=>conversationTurns(s.items,s.busy),[s.items,s.busy]);
   const [finding,setFinding]=useState(false);
+  const findInput=useRef<HTMLInputElement>(null);
   const findButton=useRef<HTMLButtonElement>(null);
   const foundTurn=useRef<HTMLElement>(null);
   const searchText=useMemo(()=>finding?turns.map(turn=>[turn.question,turn.answer,...turn.errors].join('\n')):[],[turns,finding]);
   const find=useFind(searchText);
+  useEffect(()=>{
+    if(!findRequest)return;
+    const target=turns.findIndex(turn=>turn.key===String(findRequest.turn));
+    find.change(findRequest.query,target>=0?target:undefined);
+    setFinding(true);
+    findInput.current?.focus();
+    onFindHandled?.();
+  },[findRequest]);
   useEffect(()=>{
     if(finding)foundTurn.current?.scrollIntoView?.({block:'center'});
   },[finding,find.active,find.query]);
@@ -31,7 +43,7 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
   const scroll=useTranscriptScroll(s.id,scrollPositions??localPositions.current);
   return <article onKeyDown={event=>{
     if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='f'){
-      event.preventDefault();setFinding(true);
+      event.preventDefault();setFinding(true);findInput.current?.focus();
     }
   }}>
     <div className="pane-title">
@@ -52,7 +64,7 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
         </div>
       </details>
     </div>
-    {finding&&<FindBar label="Find in conversation" find={find} onClose={()=>{setFinding(false);findButton.current?.focus()}}/>}
+    {finding&&<FindBar label="Find in conversation" find={find} inputRef={findInput} onClose={()=>{setFinding(false);findButton.current?.focus()}}/>}
     <div className="messages" ref={scroll.body} onScroll={scroll.onScroll}><div ref={scroll.content}>{turns.map((turn,index)=><section className="chat-turn" key={turn.key} data-find-active={finding&&find.active===index||undefined} ref={finding&&find.active===index?foundTurn:undefined}>
       {turn.question!==null&&<div className="message user"><div className="message-heading"><label>You</label><CopyButton text={turn.question} label="Copy question"/></div><div>{turn.question}</div></div>}
       {turn.answer&&<div className="message delta"><div className="message-heading"><label>{s.provider}</label><div className="message-actions"><CopyButton text={turn.answer} label="Copy answer" disabled={!turn.complete}/>{turn.question!==null&&<CopyButton text={questionAndAnswer(turn,s.provider)} label="Copy Q&A" disabled={!turn.complete}/>}</div></div><AnswerMarkdown text={turn.answer}/></div>}

@@ -3,9 +3,9 @@ import {invoke} from '@tauri-apps/api/core';
 import type {SavedSession} from '../types';
 import {chatTitle} from '../history';
 
-type Results={hits:{session:SavedSession;snippet:string}[];limited:boolean};
+type Results={hits:{session:SavedSession;snippet:string;turn:number|null}[];limited:boolean};
 
-export default function ConversationSearchDialog({onClose,onOpen}:{onClose:()=>void;onOpen:(session:SavedSession)=>void}){
+export default function ConversationSearchDialog({onClose,onOpen}:{onClose:()=>void;onOpen:(session:SavedSession,query:string,turn:number|null)=>void}){
  const [query,setQuery]=useState('');
  const [results,setResults]=useState<Results|null>(null);
  const [searching,setSearching]=useState(false);
@@ -45,8 +45,8 @@ export default function ConversationSearchDialog({onClose,onOpen}:{onClose:()=>v
   {error&&<p className="error" role="alert">{error}</p>}
   {results&&!results.hits.length&&<p role="status">No matching conversations.</p>}
   {results?.limited&&<p role="status">Showing the 50 most recent matching conversations. Refine your search for more specific results.</p>}
-  {!!results?.hits.length&&<ul className="conversation-search-results">{results.hits.map(({session,snippet})=><li key={session.id}>
-   <button type="button" onClick={()=>onOpen(session)}>
+  {!!results?.hits.length&&<ul className="conversation-search-results">{results.hits.map(({session,snippet,turn})=><li key={session.id}>
+   <button type="button" onClick={()=>onOpen(session,query.trim(),turn)}>
     <strong>{chatTitle(session)}</strong>
     <small>{session.provider} · {session.cwd}</small>
     <span>{snippet}</span>

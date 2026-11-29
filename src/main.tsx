@@ -4,6 +4,7 @@ import {createRoot} from 'react-dom/client';
 import {withSavedProviders} from './providerSetup';
 import {useTheme} from './useTheme';
 import {useProviders} from './useProviders';
+import type {ConversationFindRequest} from './components/SessionPane';
 import {WorkspaceLayout} from './components/WorkspaceLayout';
 import {WorkspaceDialog} from './components/WorkspaceDialog';
 import {WorkspaceSwitcher} from './components/WorkspaceSwitcher';
@@ -37,6 +38,7 @@ function App() {
   const [gitDiff,setGitDiff]=useState(false);
   const [projectFiles,setProjectFiles]=useState(false);
   const [searchConversations,setSearchConversations]=useState(false);
+  const [findRequest,setFindRequest]=useState<ConversationFindRequest|null>(null);
   const [newSession,setNewSession]=useState(false);
   const [workspaces,dispatchWorkspaces]=useReducer(workspacesReducer,initialWorkspaces);
   const [workspaceDialog,setWorkspaceDialog]=useState<'new'|'edit'|null>(null);
@@ -93,7 +95,7 @@ function App() {
         <button disabled={cancellingRestore} onClick={()=>void cancelRestore()}>Cancel restore</button>
       </div>}
       {error && <div role="alert" className="error"><button onClick={() => setError('')}>Dismiss</button>{(typeof error==='string'?[error]:error).map((text,index)=><ProviderError key={index} text={text}/>)}</div>}
-      <WorkspaceLayout workspaceId={active.id} workspace={workspace} dispatch={dispatch} desk={desk} providers={providers} drafts={drafts} setDrafts={setDrafts} onHelp={(id,topic)=>setHelp({topic:topic??'models',sessionId:id})}/>
+      <WorkspaceLayout findRequest={findRequest} onFindHandled={()=>setFindRequest(null)} workspaceId={active.id} workspace={workspace} dispatch={dispatch} desk={desk} providers={providers} drafts={drafts} setDrafts={setDrafts} onHelp={(id,topic)=>setHelp({topic:topic??'models',sessionId:id})}/>
     </main>
     {workspaceDialog&&<WorkspaceDialog entry={workspaceDialog==='edit'?active:undefined} entries={workspaces.entries} projects={projects}
       onDelete={()=>{dispatchWorkspaces({type:'delete',id:active.id});setWorkspaceDialog(null)}}
@@ -115,7 +117,13 @@ function App() {
       initialProject={defaultProject(providers)} onClose={()=>setComparison(false)}
       onCompare={(text,attachments,cwd,selected)=>{setComparison(false);withSavedProviders(ready,needsSetup,()=>setSettings(true),()=>{recovery.rememberProject(cwd);void desk.compare(providersAtProject(selected,cwd),text,attachments,ids=>openInWorkspace(ids,cwd))})}}
       onExisting={(text,attachments,ids)=>{setComparison(false);void desk.compareExisting(ids,text,attachments)}}/>}
-    {searchConversations&&<Suspense fallback={null}><ConversationSearchDialog onClose={()=>setSearchConversations(false)} onOpen={session=>{setSearchConversations(false);void desk.open(session,ids=>openInWorkspace(ids,session.cwd))}}/></Suspense>}
+    {searchConversations&&<Suspense fallback={null}><ConversationSearchDialog onClose={()=>setSearchConversations(false)} onOpen={(session,query,turn)=>{
+      setSearchConversations(false);
+      void desk.open(session,ids=>{
+        openInWorkspace(ids,session.cwd);
+        setFindRequest(turn==null?null:{sessionId:session.id,query,turn});
+      });
+    }}/></Suspense>}
     {projectFiles&&<Suspense fallback={null}><ProjectBrowserDialog initialProject={focusedProject||defaultProject(providers)} projects={projects} onClose={()=>setProjectFiles(false)}/></Suspense>}
     {gitDiff&&<Suspense fallback={null}><GitDiffDialog initialProject={focusedProject||defaultProject(providers)} projects={projects} onClose={()=>setGitDiff(false)}/></Suspense>}
     {help&&<HelpDialog initialTopic={help.topic} initialSessionId={help.sessionId} sessions={activeSessions} onClose={()=>setHelp(null)}/>}

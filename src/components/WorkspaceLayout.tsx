@@ -7,7 +7,7 @@ import type {useSessions} from '../useSessions';
 import {initialWorkspace,workspaceReducer,paneCount} from '../workspace';
 import {editDraft,clearRecordedDraft,setAttachments,type Drafts} from '../drafts';
 import {chatTitle} from '../history';
-import {SessionPane} from './SessionPane';
+import {SessionPane,type ConversationFindRequest} from './SessionPane';
 import {Composer} from './Composer';
 import {ErrorBoundary} from './ErrorBoundary';
 import type {TranscriptPositions} from '../useTranscriptScroll';
@@ -16,7 +16,7 @@ import {ConversationTab} from './ConversationTab';
 const stackedPaneMinimum=360;
 const dividerSize=7;
 
-export function WorkspaceLayout({workspaceId='default',workspace,dispatch,desk,providers,drafts,setDrafts,onHelp}:{
+export function WorkspaceLayout({workspaceId='default',workspace,dispatch,desk,providers,drafts,setDrafts,onHelp,findRequest,onFindHandled}:{
   workspaceId?:string;
   workspace:typeof initialWorkspace;
   dispatch:React.Dispatch<Parameters<typeof workspaceReducer>[1]>;
@@ -25,6 +25,7 @@ export function WorkspaceLayout({workspaceId='default',workspace,dispatch,desk,p
   drafts:Drafts;
   setDrafts:React.Dispatch<React.SetStateAction<Drafts>>;
   onHelp:(id:string,topic?:'connection'|'usage')=>void;
+  findRequest?:ConversationFindRequest|null;onFindHandled?:()=>void;
 }) {
   const [fileLoading,setFileLoading]=useState<Record<string,number>>({});
   const scrollPositions=useRef<TranscriptPositions>(new Map());
@@ -86,7 +87,7 @@ export function WorkspaceLayout({workspaceId='default',workspace,dispatch,desk,p
               </div>
               {session&&id?<>
                 <ErrorBoundary key={id} label={`${session.provider} conversation`}>
-                  <SessionPane scrollPositions={scrollPositions.current} session={session} onHelp={()=>onHelp(id)} onConnectionDetails={()=>onHelp(id,'connection')} onUsage={()=>onHelp(id,'usage')} onModel={modelId=>void desk.setModel(id,modelId)} onAgent={agentId=>void desk.setAgent(id,agentId)} resumeAvailable={!!resumeProvider(providers,session)}
+                  <SessionPane findRequest={findRequest?.sessionId===id?findRequest:undefined} onFindHandled={onFindHandled} scrollPositions={scrollPositions.current} session={session} onHelp={()=>onHelp(id)} onConnectionDetails={()=>onHelp(id,'connection')} onUsage={()=>onHelp(id,'usage')} onModel={modelId=>void desk.setModel(id,modelId)} onAgent={agentId=>void desk.setAgent(id,agentId)} resumeAvailable={!!resumeProvider(providers,session)}
                     onResume={()=>{const provider=resumeProvider(providers,session);if(provider)void desk.resume(session,provider)}} onPermission={async(request,option)=>{await invoke('permission',{id,request,option})}} onCancel={()=>void desk.cancel(id)}>
                     {!!drafts[id]?.missingAttachments?.length&&<p className="draft-recovery" role="status">Attachments were not restored: {drafts[id].missingAttachments!.join(', ')}. Reattach them before sending. <button onClick={()=>setDrafts(all=>({...all,[id]:{...all[id],missingAttachments:[]}}))}>Dismiss</button></p>}
                     <Composer onAttachmentBusy={busy=>setFileLoading(all=>{const next={...all};const count=pendingReadCount(next[id]??0,busy);if(count)next[id]=count;else delete next[id];return next})} attachments={drafts[id]?.attachments??[]} onAttachments={files=>setDrafts(d=>setAttachments(d,id,files))} text={text} onText={value=>setDrafts(d=>editDraft(d,id,value))} canSend={canSend} label={`Message to ${session.provider}`} onSend={()=>{if(canSend){const revision=drafts[id]?.revision??0;const attachments=drafts[id]?.attachments??[];void desk.send([id],text,attachments,{},[],()=>setDrafts(d=>clearRecordedDraft(d,id,revision)))}}}/>

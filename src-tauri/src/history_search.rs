@@ -9,6 +9,7 @@ const RESULT_LIMIT: usize = 50;
 struct SearchHit {
     session: Value,
     snippet: String,
+    turn: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -38,41 +39,55 @@ fn snippet(text: &str, query: &str) -> Option<String> {
 
 fn search_history(db: &Connection, query: &str) -> rusqlite::Result<SearchResults> {
     let history = storage::history(db)?;
-    let mut events = db.prepare("SELECT kind,data FROM events WHERE session=?1 AND kind IN ('user','delta','done','disconnected','session_closed','connection_started') ORDER BY rowid")?;
+    let mut events = db.prepare("SELECT kind,data,rowid FROM events WHERE session=?1 AND kind IN ('user','delta','error','done','disconnected','session_closed','connection_started') ORDER BY rowid")?;
     let mut hits = Vec::new();
     for session in history.as_array().into_iter().flatten() {
-        let mut found = ["title", "provider", "cwd"]
-            .into_iter()
-            .find_map(|key| snippet(session[key].as_str().unwrap_or_default(), query));
-        if found.is_none() {
-            let mut rows = events.query([session["id"].as_str().unwrap_or_default()])?;
-            let mut answer = String::new();
-            while let Some(row) = rows.next()? {
-                let kind: String = row.get(0)?;
-                if kind != "delta" {
-                    found = snippet(&answer, query);
+        let mut rows = events.query([session["id"].as_str().unwrap_or_default()])?;
+        let mut answer = String::new();
+        let mut anchor = None;
+        let mut found = None;
+        while let Some(row) = rows.next()? {
+            let kind: String = row.get(0)?;
+            if kind != "delta" && kind != "error" {
+                found = snippet(&answer, query);
+                if found.is_some() {
+                    break;
+                }
+                answer.clear();
+                anchor = None;
+            }
+            if matches!(kind.as_str(), "user" | "delta" | "error") {
+                let data: String = row.get(1)?;
+                let Ok(value) = serde_json::from_str::<Value>(&data) else {
+                    continue;
+                };
+                let Some(text) = value
+                    .as_str()
+                    .or_else(|| (kind == "error").then_some(data.as_str()))
+                else {
+                    continue;
+                };
+                if anchor.is_none() {
+                    anchor = Some(row.get::<_, i64>(2)?);
+                }
+                if kind == "delta" {
+                    answer.push_str(text);
+                } else {
+                    found = snippet(text, query);
                     if found.is_some() {
                         break;
                     }
-                    answer.clear();
-                }
-                if kind == "user" || kind == "delta" {
-                    let data: String = row.get(1)?;
-                    if let Ok(text) = serde_json::from_str::<String>(&data) {
-                        if kind == "user" {
-                            found = snippet(&text, query);
-                            if found.is_some() {
-                                break;
-                            }
-                        } else {
-                            answer.push_str(&text);
-                        }
-                    }
                 }
             }
-            if found.is_none() {
-                found = snippet(&answer, query);
-            }
+        }
+        if found.is_none() {
+            found = snippet(&answer, query);
+        }
+        if found.is_none() {
+            anchor = None;
+            found = ["title", "provider", "cwd"]
+                .into_iter()
+                .find_map(|key| snippet(session[key].as_str().unwrap_or_default(), query));
         }
         if let Some(snippet) = found {
             if hits.len() == RESULT_LIMIT {
@@ -84,6 +99,7 @@ fn search_history(db: &Connection, query: &str) -> rusqlite::Result<SearchResult
             hits.push(SearchHit {
                 session: session.clone(),
                 snippet,
+                turn: anchor,
             });
         }
     }
@@ -131,12 +147,18 @@ mod tests {
             ("delta", "ta here"),
             ("done", ""),
             ("tool", "secret"),
+            ("error", "Provider quota exhausted"),
         ] {
             storage::append(&db, "first", kind, &json!(text), 1).unwrap();
         }
         let found = search_history(&db, "delta").unwrap();
         assert_eq!(found.hits[0].session["id"], "first");
         assert_eq!(found.hits[0].snippet, "Found the delta here");
+        assert_eq!(found.hits[0].turn, Some(1));
+        let error = search_history(&db, "quota").unwrap();
+        assert_eq!(error.hits[0].snippet, "Provider quota exhausted");
+        assert_eq!(error.hits[0].turn, Some(5));
+        assert_eq!(search_history(&db, "kiro").unwrap().hits[0].turn, None);
         assert_eq!(
             search_history(&db, "kiro").unwrap().hits[0].session["id"],
             "second"

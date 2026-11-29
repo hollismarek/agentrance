@@ -452,6 +452,10 @@ test('project files browse one directory and open a file in the shared viewer',a
   await type(document.querySelector('input[type=search]'),'EXAMPLE');
   assert.match(document.querySelector('.project-file-line[data-find-active]').textContent,/fn example/);
   assert.equal(document.querySelector('.project-file-line mark').textContent,'example');
+  const code=document.querySelector('.project-file-text');
+  code.focus();
+  await act(async()=>code.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'f',ctrlKey:true,bubbles:true,cancelable:true})));
+  assert.equal(document.activeElement,document.querySelector('input[type=search]'));
   await type(document.querySelector('input[type=search]'),'n ex');
   assert.equal(Array.from(document.querySelectorAll('.project-file-line mark'),mark=>mark.textContent).join(''),'n ex');
   await click('Close file');
@@ -500,16 +504,16 @@ test('saved conversation search submits the query and opens the selected result'
  globalThis.__projectTest.invoke=async(command,args)=>{
   assert.equal(command,'search_conversations');
   assert.deepEqual(args,{query:'build issue'});
-  return {hits:[{session,snippet:'I found the build issue.'}],limited:false};
+  return {hits:[{session,snippet:'I found the build issue.',turn:42}],limited:false};
  };
  try{
-  await act(async()=>root.render(React.createElement(module.exports.ConversationSearchDialog,{onClose(){},onOpen:s=>opened.push(s)})));
+  await act(async()=>root.render(React.createElement(module.exports.ConversationSearchDialog,{onClose(){},onOpen:(...args)=>opened.push(args)})));
   await type(document.querySelector('input[type=search]'),'build issue');
   await act(async()=>document.querySelector('button[type=submit]').click());
   const result=document.querySelector('.conversation-search-results button');
   assert.match(result.textContent,/I found the build issue/);
   await act(async()=>result.click());
-  assert.deepEqual(opened,[session]);
+  assert.deepEqual(opened,[[session,'build issue',42]]);
  }finally{await act(async()=>root.unmount())}
 });
 
@@ -518,7 +522,7 @@ test('finding within a conversation navigates matching turns case-insensitively'
  const session={id:'chat',title:'Review',cwd:'/project',provider:'Kiro',live:true,busy:false,items:[
   {kind:'user',data:'Issue one'},
   {kind:'delta',data:'Response'},
-  {kind:'user',data:'Another question'},
+  {kind:'user',seq:42,data:'Another question'},
   {kind:'delta',data:'Second issue'},
  ]};
  try{
@@ -533,5 +537,14 @@ test('finding within a conversation navigates matching turns case-insensitively'
   await act(async()=>next.click());
   assert.match(document.querySelector('[data-find-active]').textContent,/Second issue/);
   assert.equal(document.querySelector('.find-bar [role=status]').textContent,'2 of 2');
+  await act(async()=>next.click());
+  await act(async()=>root.render(React.createElement(module.exports.SessionPane,{
+   session,findRequest:{sessionId:'chat',query:'issue',turn:42},resumeAvailable:true,onHelp(){},onModel(){},onAgent(){},onResume(){},onPermission(){},onCancel(){},
+  })));
+  assert.match(document.querySelector('[data-find-active]').textContent,/Second issue/);
+  const button=document.querySelector('.session-find');
+  button.focus();
+  await act(async()=>button.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'f',metaKey:true,bubbles:true,cancelable:true})));
+  assert.equal(document.activeElement,document.querySelector('input[type=search]'));
  }finally{await act(async()=>root.unmount())}
 });

@@ -52,6 +52,7 @@ export function ProjectFileView({project,location,onBack,headingId='git-diff-tit
  const [expanded,setExpanded]=useState(false);
  const [preview,setPreview]=useState(false);
  const [finding,setFinding]=useState(false);
+ const findInput=useRef<HTMLInputElement>(null);
  const findButton=useRef<HTMLButtonElement>(null);
  const foundLine=useRef<HTMLSpanElement>(null);
  const markdown=/\.(md|markdown)$/i.test(location.path);
@@ -86,7 +87,7 @@ export function ProjectFileView({project,location,onBack,headingId='git-diff-tit
  const validLine=!!lines&&Number.isInteger(requestedLine)&&requestedLine>=1&&requestedLine<=lines.length;
  return <div className="project-file-view" data-expanded={expanded||undefined} onKeyDown={event=>{
   if(text&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='f'){
-   event.preventDefault();event.stopPropagation();setPreview(false);setFinding(true);
+   event.preventDefault();event.stopPropagation();setPreview(false);setFinding(true);findInput.current?.focus();
   }
   if(expanded&&event.key==='Escape'){
    event.preventDefault();event.stopPropagation();setExpanded(false);
@@ -100,7 +101,7 @@ export function ProjectFileView({project,location,onBack,headingId='git-diff-tit
     <button ref={back} type="button" onClick={onBack}>{backLabel}</button>
    </div></div>
   <p className="project-file-path" title={project}>{location.path}</p>
-  {finding&&<FindBar label="Find in file" find={find} onClose={()=>{setFinding(false);findButton.current?.focus()}}/>}
+  {finding&&<FindBar label="Find in file" find={find} inputRef={findInput} onClose={()=>{setFinding(false);findButton.current?.focus()}}/>}
   {lines&&!preview&&<form className="git-diff-controls" onSubmit={event=>{event.preventDefault();if(validLine){if(requestedLine===line)target.current?.scrollIntoView?.({block:'center'});else setLine(requestedLine)}}}>
    <label>Go to line <input type="number" min={1} max={lines.length} value={jump} onChange={event=>setJump(event.target.value)}/></label>
    <button type="submit" disabled={!validLine}>Go</button>
