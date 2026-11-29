@@ -451,6 +451,9 @@ test('project files browse one directory and open a file in the shared viewer',a
   await click('Find in file');
   await type(document.querySelector('input[type=search]'),'EXAMPLE');
   assert.match(document.querySelector('.project-file-line[data-find-active]').textContent,/fn example/);
+  assert.equal(document.querySelector('.project-file-line mark').textContent,'example');
+  await type(document.querySelector('input[type=search]'),'n ex');
+  assert.equal(Array.from(document.querySelectorAll('.project-file-line mark'),mark=>mark.textContent).join(''),'n ex');
   await click('Close file');
   assert.equal(document.querySelector('.project-file-text'),null);
   await click('readme.md');

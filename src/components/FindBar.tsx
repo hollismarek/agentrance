@@ -1,11 +1,16 @@
 import React,{useMemo,useState} from 'react';
 
+export function findPattern(query:string,global=false):RegExp|null {
+ const needle=query.trim();
+ return needle?new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),global?'giu':'iu'):null;
+}
+
 export function useFind(text:readonly string[]){
  const [query,setQuery]=useState('');
  const [index,setIndex]=useState(0);
  const matches=useMemo(()=>{
-  const needle=query.trim().toLowerCase();
-  return needle?text.flatMap((value,index)=>value.toLowerCase().includes(needle)?[index]:[]):[];
+  const pattern=findPattern(query);
+  return pattern?text.flatMap((value,index)=>pattern.test(value)?[index]:[]):[];
  },[query,text]);
  const selected=Math.min(index,Math.max(0,matches.length-1));
  return {

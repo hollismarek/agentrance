@@ -1,12 +1,44 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import type {SourceToken} from '../sourceHighlight';
-import {FindBar,useFind} from './FindBar';
+import {FindBar,findPattern,useFind} from './FindBar';
 import {AnswerMarkdown} from './AnswerMarkdown';
 
 type ProjectFile={kind:'text';text:string}|{kind:'image';src:string};
 
 export type ProjectFileLocation={path:string;line:number};
+
+function renderLine(text:string,tokens:SourceToken[]|undefined,pattern:RegExp|null){
+ if(!tokens&&!pattern)return text;
+ const parts=tokens??[{text,className:''}];
+ const matches:{start:number;end:number}[]=[];
+ if(pattern){
+  for(const match of text.matchAll(pattern)){
+   matches.push({start:match.index,end:match.index+match[0].length});
+   if(matches.length===512)break;
+  }
+ }
+ let offset=0,matchIndex=0;
+ return parts.map((part,index)=>{
+  const end=offset+part.text.length;
+  const segments:React.ReactNode[]=[];
+  let cursor=offset;
+  while(matchIndex<matches.length&&matches[matchIndex].start<end){
+   const match=matches[matchIndex];
+   const start=Math.max(cursor,match.start);
+   const stop=Math.min(end,match.end);
+   if(start>cursor)segments.push(part.text.slice(cursor-offset,start-offset));
+   segments.push(<mark key={start}>{part.text.slice(start-offset,stop-offset)}</mark>);
+   cursor=stop;
+   if(match.end<=end)matchIndex++;
+   else break;
+  }
+  if(cursor<end)segments.push(part.text.slice(cursor-offset));
+  offset=end;
+  return part.className?<span key={index} className={part.className}>{segments}</span>:
+   <React.Fragment key={index}>{segments}</React.Fragment>;
+ });
+}
 
 export function ProjectFileView({project,location,onBack,headingId='git-diff-title',backLabel='Back to diff'}:{
  project:string;location:ProjectFileLocation;onBack:()=>void;headingId?:string;backLabel?:string;
@@ -43,6 +75,7 @@ export function ProjectFileView({project,location,onBack,headingId='git-diff-tit
  },[text,location.path]);
  const lines=React.useMemo(()=>text?.split(/\r?\n/)??null,[text]);
  const find=useFind(finding&&lines?lines:[]);
+ const pattern=React.useMemo(()=>finding?findPattern(find.query,true):null,[finding,find.query]);
  useEffect(()=>{
   if(finding)foundLine.current?.scrollIntoView?.({block:'center'});
  },[finding,find.active,find.query]);
@@ -84,8 +117,7 @@ export function ProjectFileView({project,location,onBack,headingId='git-diff-tit
       if(selected)target.current=element;
       if(finding&&find.active===index)foundLine.current=element;
      }}>
-      <span className="project-file-number" aria-hidden="true">{index+1}</span>{highlighted?.[index]?.map((token,position)=>token.className?
-       <span key={position} className={token.className}>{token.text}</span>:token.text)??content}{'\n'}
+      <span className="project-file-number" aria-hidden="true">{index+1}</span>{renderLine(content,highlighted?.[index],find.active===index?pattern:null)}{'\n'}
      </span>;
     })}</code></pre>}
  </div>;
