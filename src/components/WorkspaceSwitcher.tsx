@@ -1,5 +1,5 @@
 import React,{useMemo} from 'react';
-import {pendingApprovals} from '../approvalState';
+import {sessionApprovals} from '../approvalState';
 import {MAX_WORKSPACES,type Workspaces} from '../namedWorkspaces';
 import type {Session} from '../types';
 
@@ -9,7 +9,7 @@ export function WorkspaceSwitcher({workspaces,sessions,disabled,onSwitch,onCreat
 }){
  const labels=useMemo(()=>{
   const counts=new Map(sessions.filter(session=>session.live)
-   .map(session=>[session.id,pendingApprovals(session.items,true).length]));
+   .map(session=>[session.id,sessionApprovals(session).length]));
   return workspaces.entries.map(entry=>{
    const count=entry.layout.groups.flat().reduce((total,id)=>total+(counts.get(id)??0),0);
    return {...entry,label:count?`${entry.name} · ${count} waiting for approval`:entry.name,count};

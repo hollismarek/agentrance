@@ -342,7 +342,7 @@ test('switching workspaces preserves drafts, pane placement and background appro
  });
 });
 
-test('Session usage lists only conversations open in the active workspace',async()=>{
+test('Session usage stays workspace-local while the approval badge tracks all workspaces',async()=>{
  const output=await build({
   entryPoints:['src/main.tsx'],bundle:true,platform:'node',format:'cjs',write:false,
   loader:{'.css':'empty'},external:['react','react-dom','react-dom/client'],
@@ -350,7 +350,7 @@ test('Session usage lists only conversations open in the active workspace',async
    build.onResolve({filter:/^@tauri-apps\//},args=>({path:args.path,namespace:'fake-native'}));
    build.onLoad({filter:/.*/,namespace:'fake-native'},()=>({contents:`
     export const invoke=(...args)=>globalThis.__recoveryTest.invoke(...args);
-    export const listen=async()=>()=>{};
+    export const listen=async(...args)=>globalThis.__recoveryTest.listen(...args);
     export const open=async()=>null;
     export const save=async()=>null;
    `}));
@@ -363,7 +363,7 @@ test('Session usage lists only conversations open in the active workspace',async
  Object.assign(globalThis,{window:dom.window,document:dom.window.document,localStorage:dom.window.localStorage,
   IS_REACT_ACT_ENVIRONMENT:true,ResizeObserver:class{observe(){}disconnect(){}}});
  const chats=[
-  {id:'one',title:'First project review',provider:'Test ACP',cwd:'/first'},
+  {id:'one',providerId:'test',canResume:true,title:'First project review',provider:'Test ACP',cwd:'/first'},
   {id:'two',title:'Second project review',provider:'Test ACP',cwd:'/second'},
  ];
  const entries=chats.map(({id,title,cwd})=>({id,name:title,project:cwd,layout:{
@@ -374,10 +374,21 @@ test('Session usage lists only conversations open in the active workspace',async
  const responses={history:chats,messages:[],load_workspace:snapshot,load_provider_settings:providers,discover_providers:[],
   app_channel:'Development',startup_directory:'/first',backup_profile_status:{pending:false,hasPrevious:false},
   save_workspace:null,enable_workspace_recovery_guard:null};
- globalThis.__recoveryTest={invoke:async command=>{
-  assert.ok(Object.hasOwn(responses,command),command);
-  return responses[command];
- }};
+ const handlers=new Map(),badgeCounts=[];
+ const publish=(kind,data,seq)=>handlers.get('agent-event')({payload:{session:'one',kind,data,seq}});
+ globalThis.__recoveryTest={
+  listen:(name,handler)=>{handlers.set(name,handler);return()=>handlers.delete(name)},
+  invoke:async(command,args)=>{
+   if(command==='set_pending_approval_badge'){badgeCounts.push(args.count);return}
+   if(command==='resume_session'){
+    publish('permission',{request:1,agentranceConnectionId:'next',params:{toolCall:{toolCallId:'read'},options:[]}},1);
+    publish('connection_started',{agentranceConnectionId:'next'},2);
+    return;
+   }
+   assert.ok(Object.hasOwn(responses,command),command);
+   return responses[command];
+  },
+ };
  const root=createRoot(document.getElementById('root'));
  const require=createRequire(import.meta.url);
  const appModule={exports:{}};
@@ -394,10 +405,18 @@ test('Session usage lists only conversations open in the active workspace',async
   await click('Session usage…');
   assert.deepEqual(options(),['one']);
   await click('Close');
+  await click('Continue conversation');
+  assert.deepEqual(badgeCounts,[0,1]);
+  await act(async()=>publish('delta','A streamed chunk',3));
+  assert.deepEqual(badgeCounts,[0,1]);
   const workspace=document.querySelector('select[aria-label="Workspace"]');
   await act(async()=>{workspace.value='two';workspace.dispatchEvent(new window.Event('change',{bubbles:true}))});
   await click('Session usage…');
   assert.deepEqual(options(),['two']);
+  assert.ok(document.querySelector('[aria-label="1 pending approval in other workspaces"]'));
+  assert.deepEqual(badgeCounts,[0,1]);
+  await act(async()=>publish('permission_resolved',{request:1,agentranceConnectionId:'next',option:'once'},4));
+  assert.deepEqual(badgeCounts,[0,1,0]);
  }finally{
   await act(async()=>root.unmount());dom.window.close();
   keys.forEach((key,i)=>{if(old[i])Object.defineProperty(globalThis,key,old[i]);else delete globalThis[key]});

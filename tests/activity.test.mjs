@@ -68,3 +68,19 @@ test('reconnecting expires old approvals and cannot reuse decisions across provi
  const ops=reduceActivity(events,true);assert.equal(ops[0].approvals[0].expired,true);assert.equal(ops[0].approvals[0].decision,undefined);assert.equal(ops[0].status,'interrupted');
  assert.equal(ops[1].approvals[0].decision.option,'once');assert.equal(ops[1].status,'pending');
 });
+test('a request received during reconnect survives its own connection marker',()=>{
+ const tagged=(id,connection)=>{const event=permission(1,id);return {...event,data:{...event.data,agentranceConnectionId:connection}}};
+ const events=[
+  tagged('old','previous'),
+  tagged('new','next'),
+  {kind:'connection_started',data:{agentranceConnectionId:'next'}},
+ ];
+ const [old,active]=reduceActivity(events);
+ assert.equal(old.approvals[0].expired,true);
+ assert.equal(active.approvals[0].expired,undefined);
+ assert.equal(active.status,'awaiting');
+ const [,resolved]=reduceActivity([...events,{kind:'permission_resolved',data:{
+  request:1,agentranceConnectionId:'next',option:'once',optionKind:'allow_once',
+ }}]);
+ assert.equal(resolved.approvals[0].decision.option,'once');
+});

@@ -3,6 +3,7 @@ import {FindBar,useFind} from './FindBar';
 import {ProviderError} from './ProviderError';
 import {useTranscriptScroll,type TranscriptPositions} from '../useTranscriptScroll';
 import {PendingApprovals} from './PendingApprovals';
+import {sessionApprovals} from '../approvalState';
 import {ActivityPanel} from '../ActivityPanel';
 import {conversationTurns,questionAndAnswer} from '../conversation';
 import {CopyButton} from './CopyButton';
@@ -82,7 +83,7 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
         <small>{!resumeAvailable?'Original provider unavailable. Open Menu → Settings.':''}</small></> :
         <small>Saved chat only — no provider session ID was recorded.</small>}
     </div>}
-    <PendingApprovals events={s.items} live={s.live} provider={s.provider} onPermission={onPermission}/>
+    <PendingApprovals pending={sessionApprovals(s)} provider={s.provider} onPermission={onPermission}/>
     {children}
   </article>;
 }

@@ -2,7 +2,7 @@ export type ActivityEvent = {kind: string; data: any; at?: number | null; seq?: 
 export type Operation = {
   id: string; title: string; kind?: string; status: string; started?: number; ended?: number;
   reported: Record<string, any>; updates: ActivityEvent[];
-  approvals: {request: any; params: any; decision?: any; expired?: boolean; generation: number}[];
+  approvals: {request: any; params: any; decision?: any; expired?: boolean; generation: number; connectionId?: string}[];
 };
 const record = (v: any): v is Record<string, any> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const terminal = new Set(['completed', 'failed', 'declined', 'interrupted']);
@@ -40,11 +40,15 @@ export function reduceActivity(events: ActivityEvent[], live = true): Operation[
     if (e.kind === 'tool') operation(e.data, e, `legacy-${index}`);
     if (e.kind === 'permission' && record(e.data) && record(e.data.params)) {
       const op = operation(e.data.params?.toolCall, e, `permission-${JSON.stringify(e.data.request)}`);
-      op.approvals.push({generation,request: e.data.request, params: {...e.data.params, options: Array.isArray(e.data.params.options) ? e.data.params.options.filter((o: any) => record(o) && typeof o.optionId === 'string' && typeof o.name === 'string' && typeof o.kind === 'string') : []}});
+      op.approvals.push({generation,
+        connectionId:typeof e.data.agentranceConnectionId==='string'?e.data.agentranceConnectionId:undefined,
+        request: e.data.request, params: {...e.data.params, options: Array.isArray(e.data.params.options) ? e.data.params.options.filter((o: any) => record(o) && typeof o.optionId === 'string' && typeof o.name === 'string' && typeof o.kind === 'string') : []}});
     }
     if (e.kind === 'permission_resolved' && record(e.data)) {
+      const connectionId=e.data.agentranceConnectionId;
       for (const op of operations.values()) {
-        const approval = op.approvals.find(a => JSON.stringify(a.request) === JSON.stringify(e.data.request) && !a.decision && a.generation===generation);
+        const approval = op.approvals.find(a => JSON.stringify(a.request) === JSON.stringify(e.data.request) && !a.decision &&
+          (typeof connectionId==='string'?a.connectionId===connectionId:a.generation===generation));
         if (!approval) continue;
         approval.decision = e.data;
         if (e.data.option == null || (typeof e.data.optionKind === 'string' && e.data.optionKind.startsWith('reject'))) {
@@ -54,9 +58,14 @@ export function reduceActivity(events: ActivityEvent[], live = true): Operation[
       }
     }
     if (['done', 'disconnected', 'session_closed', 'connection_started'].includes(e.kind)) {
+      const connectionId=e.kind==='connection_started'&&typeof e.data?.agentranceConnectionId==='string'?e.data.agentranceConnectionId:undefined;
       if(e.kind==='connection_started')generation++;
       for (const op of operations.values()) {
-        for (const a of op.approvals) if (!a.decision) a.expired = true;
+        for (const a of op.approvals) {
+          // A provider can request approval before its reconnect handshake is recorded.
+          if (connectionId!==undefined&&a.connectionId===connectionId) a.generation=generation;
+          else if (!a.decision) a.expired = true;
+        }
         if (!terminal.has(op.status)) {
           op.status = 'interrupted'; // Never invent success from turn completion.
           if (e.at != null) op.ended = e.at;

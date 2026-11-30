@@ -12,6 +12,7 @@ mod clipboard;
 mod resume;
 mod storage;
 mod event_delivery;
+mod desktop_attention;
 mod backup;
 mod provider_sessions;
 mod project_brief;
@@ -54,10 +55,16 @@ fn enable_workspace_recovery_guard(app: tauri::AppHandle) {
 #[tauri::command]
 fn finish_app_exit(app: tauri::AppHandle) {
     app.state::<AppState>().recovery_guard.store(false, std::sync::atomic::Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = desktop_attention::set_pending_approval_badge(window, 0);
+    }
     app.exit(0);
 }
 fn event(app: &tauri::AppHandle, id: &str, kind: &str, data: Value) {
-    let _ = record_event(app, id, kind, data);
+    let saved = record_event(app, id, kind, data);
+    if kind == "permission" && saved.is_some() {
+        desktop_attention::notify_in_background(app, "A conversation is waiting for your approval.");
+    }
 }
 fn record_event(app: &tauri::AppHandle, id: &str, kind: &str, data: Value) -> Option<i64> {
     let remember = kind == "agent_state_live";
@@ -401,6 +408,9 @@ async fn prompt(app: tauri::AppHandle, id: String, text: String, attachments: Op
     }
     let stop_reason = result.as_ref().ok().and_then(|reply| reply["stopReason"].as_str());
     event(&app, &id, "done", json!({"stopReason":stop_reason}));
+    if result.is_ok() && stop_reason != Some("cancelled") {
+        desktop_attention::notify_in_background(&app, "A response is complete.");
+    }
     result.map(|_| ())
 }
 #[tauri::command]
@@ -530,8 +540,11 @@ fn main() {
     #[cfg(target_os = "linux")]
     gtk::glib::set_prgname(Some(context.config().identifier.as_str()));
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init());
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_notification::init());
+    builder
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.state::<AppState>().recovery_guard.load(std::sync::atomic::Ordering::SeqCst) {
@@ -541,6 +554,10 @@ fn main() {
             }
         })
         .setup(|app| {
+            #[cfg(target_os = "linux")]
+            desktop_attention::enable_notification_activation(app.handle());
+            #[cfg(not(target_os = "linux"))]
+            desktop_attention::enable_notification_activation(app.handle())?;
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let profile = backup::activate_profile(&dir).map_err(std::io::Error::other)?;
@@ -573,6 +590,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             clipboard::copy_text,
+            desktop_attention::set_pending_approval_badge,
             enable_workspace_recovery_guard,
             finish_app_exit,
             startup_directory,

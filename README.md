@@ -28,6 +28,9 @@ implemented.
   after the provider stops the active turn.
 - Type `/` in a live conversation to browse commands advertised by its ACP provider.
   Pick a command to fill the prompt, then add any arguments and send it.
+- Desktop alerts for completed responses and new approvals while Agentrance is
+  in the background. The dock or taskbar counts pending approvals across open
+  workspaces where the desktop supports icon badges.
 - Recovery of open tabs, pane layouts and text drafts after restart; restored
   conversations stay disconnected until explicitly continued. Attachment contents
   are not restored; recovered drafts list files that need reattaching.

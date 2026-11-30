@@ -1,5 +1,5 @@
 import {invoke} from '@tauri-apps/api/core';
-import React, {useEffect, useState, useReducer, lazy, Suspense} from 'react';
+import React, {useEffect, useMemo, useState, useReducer, lazy, Suspense} from 'react';
 import {createRoot} from 'react-dom/client';
 import {withSavedProviders} from './providerSetup';
 import {useTheme} from './useTheme';
@@ -9,6 +9,7 @@ import {WorkspaceLayout} from './components/WorkspaceLayout';
 import {WorkspaceDialog} from './components/WorkspaceDialog';
 import {WorkspaceSwitcher} from './components/WorkspaceSwitcher';
 import {useSessions} from './useSessions';
+import {sessionApprovals} from './approvalState';
 import {useWorkspaceRecovery} from './useWorkspaceRecovery';
 import {AppMenu} from './components/AppMenu';
 import {ProviderSessionsDialog} from './components/ProviderSessionsDialog';
@@ -65,6 +66,13 @@ function App() {
   }
   const [settings,setSettings] = useState(false);
   const desk = useSessions(setError);
+  const pendingApprovalCount=useMemo(()=>desk.sessions.reduce((count,session)=>
+    count+sessionApprovals(session).length,0),[desk.sessions]);
+  useEffect(()=>{
+    void invoke('set_pending_approval_badge',{count:pendingApprovalCount}).catch(error=>{
+      console.debug('Unable to update the pending approval badge',error);
+    });
+  },[pendingApprovalCount]);
   const recovery=useWorkspaceRecovery(workspaces,drafts,dispatchWorkspaces,setDrafts,desk.restore,setError);
   const {ready,channel,providers,selected,setSelected,save,needsSetup,detected,detecting,discoveryError,discover}=useProviders(setError);
   const theme=useTheme(channel);

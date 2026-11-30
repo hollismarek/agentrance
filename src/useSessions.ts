@@ -6,6 +6,7 @@ import {comparisonUnavailable} from './compareTargets';
 import {chatTitle} from './history';
 import type {Attachment} from './attachments';
 import type {ActivityEvent} from './activity';
+import {approvalEventKinds,pendingApprovals} from './approvalState';
 import {mergeEvents,connectionIsLive} from './sessionEvents';
 import type {Provider, SavedSession, Session} from './types';
 export function useSessions(onError: (message:string|string[]) => void) {
@@ -39,11 +40,15 @@ export function useSessions(onError: (message:string|string[]) => void) {
       // session/new may emit identity/activity before the invocation returns.
       const buffered = earlyEvents.current.get(e.session);
       if (buffered) buffered.push(e);
-      setSessions(all => all.map(s => s.id !== e.session ? s : {...s,items:mergeEvents(s.items,[e]),
-        busy:['done','disconnected','session_closed'].includes(e.kind) ? false : s.busy,
-        canCorrect:['done','disconnected','session_closed'].includes(e.kind) ? false : s.canCorrect,
-        live:['disconnected','session_closed'].includes(e.kind) ? false : s.live,
-        identity:e.kind === 'identity' ? e.data : s.identity}));
+      setSessions(all=>all.map(s=>{
+        if(s.id!==e.session)return s;
+        const items=mergeEvents(s.items,[e]);
+        const live=['disconnected','session_closed'].includes(e.kind)?false:s.live;
+        const ended=['done','disconnected','session_closed'].includes(e.kind);
+        return {...s,items,live,busy:ended?false:s.busy,canCorrect:ended?false:s.canCorrect,
+          approvals:approvalEventKinds.has(e.kind)?pendingApprovals(items,live):s.approvals,
+          identity:e.kind==='identity'?e.data:s.identity};
+      }));
     });
     const errors = listen<string>('history-error',({payload}) => onError(payload));
     const accepted=listen<{id:string;submissionId:string}>('prompt-accepted',({payload:{id,submissionId}})=>{
@@ -72,11 +77,12 @@ export function useSessions(onError: (message:string|string[]) => void) {
       const events=mergeEvents(items,buffered);
       setSessions(all=>{
         const current=all.find(session=>session.id===id);
-        const metadata={id,provider:provider.name,cwd:provider.cwd,items:events,busy:false,
-        live:connectionIsLive(events),providerId:provider.id,canResume:true,...(title?{title}:{})};
-        if(current)return all.map(session=>session.id===id?{
-          ...session,items:mergeEvents(events,current.items),live:metadata.live,
-        }:session);
+        const merged=current?mergeEvents(events,current.items):events;
+        const live=connectionIsLive(merged);
+        const approvals=pendingApprovals(merged,live);
+        const metadata={id,provider:provider.name,cwd:provider.cwd,items:merged,busy:false,
+          live,approvals,providerId:provider.id,canResume:true,...(title?{title}:{})};
+        if(current)return all.map(session=>session.id===id?{...session,items:merged,live,approvals}:session);
         return [...all,metadata];
       });
     } finally {earlyEvents.current.delete(id)}
@@ -179,7 +185,12 @@ export function useSessions(onError: (message:string|string[]) => void) {
       await listenersReady.current;
       await invoke('resume_session',{id:saved.id,provider});
       const items=await invoke<ActivityEvent[]>('messages',{id:saved.id});
-      setSessions(a => a.map(s => s.id===saved.id ? {...s,items:mergeEvents(items,s.items),live:connectionIsLive(mergeEvents(items,s.items)),canResume:true,resuming:false} : s));
+      setSessions(all=>all.map(s=>{
+        if(s.id!==saved.id)return s;
+        const merged=mergeEvents(items,s.items);
+        const live=connectionIsLive(merged);
+        return {...s,items:merged,live,approvals:pendingApprovals(merged,live),canResume:true,resuming:false};
+      }));
       void refresh();
     }catch(e){onError(String(e));setSessions(a => a.map(s => s.id===saved.id ? {...s,resuming:false,live:false} : s))}
     finally{reconnecting.current.delete(saved.id)}
