@@ -167,7 +167,7 @@ pub fn history(db: &Connection) -> rusqlite::Result<Value> {
     let mut q = db.prepare(
         "SELECT id,provider,cwd,provider_id,remote_id,title,
       (SELECT data FROM events WHERE session=s.id AND kind='user' ORDER BY rowid LIMIT 1),
-      (SELECT MAX(at) FROM events WHERE session=s.id AND kind!='session_closed') AS updated_at
+      (SELECT MAX(at) FROM events WHERE session=s.id AND kind NOT IN ('session_closed','slash_commands')) AS updated_at
       FROM sessions s ORDER BY COALESCE(updated_at,0) DESC,s.rowid DESC",
     )?;
     let rows=q.query_map([],|r|{

@@ -201,6 +201,7 @@ pub async fn open_provider_session(
     }
     publish.store(true, Ordering::SeqCst);
     client.enable_live_selections();
+    client.publish_slash_commands().await;
     if !client.is_connected() {
         event(&app, &id, "disconnected", Value::Null);
     }

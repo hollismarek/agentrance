@@ -7,7 +7,7 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, Command},
-    sync::{oneshot, Mutex as AsyncMutex},
+    sync::{oneshot, Mutex as AsyncMutex, MutexGuard},
 };
 const DIAGNOSTIC_LIMIT: usize = 8192;
 #[derive(Default)]
@@ -51,8 +51,30 @@ impl ImportedTranscript {
 
     fn exceeds_limit(&self) -> bool { self.bytes > 16 * 1024 * 1024 || self.turns.len() >= 10_000 }
 }
+#[derive(Default)]
+struct CommandAdvertisements {
+    session: Option<String>,
+    initial: HashMap<String, Value>,
+}
+
+fn advertised_commands(update: &Value, connection_id: &str) -> Option<Value> {
+    let mut seen = std::collections::HashSet::new();
+    let commands: Vec<_> = update["availableCommands"].as_array()?.iter().filter_map(|command| {
+        let name = command["name"].as_str()?;
+        let description = command["description"].as_str()?;
+        if name.is_empty() || name.starts_with('/') || name.len() > 128
+            || name.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+            || !seen.insert(name) {
+            return None;
+        }
+        let hint = command["input"]["hint"].as_str().map(|hint| hint.chars().take(256).collect::<String>());
+        Some(json!({"name":name,"description":description.chars().take(512).collect::<String>(),"hint":hint}))
+    }).take(256).collect();
+    Some(json!({"commands":commands,"agentranceConnectionId":connection_id}))
+}
 pub struct Client {
     connection_id: String,
+    commands: Arc<Mutex<CommandAdvertisements>>,
     agents: Arc<Mutex<crate::agents::State>>,
     replaying: Arc<AtomicBool>,
     live_selections: Arc<AtomicBool>,
@@ -65,6 +87,7 @@ pub struct Client {
     pub prompt_caps: Mutex<Value>,
     pub remote: Arc<AsyncMutex<String>>,
     pub turn: AsyncMutex<()>,
+    turn_dispatch: AsyncMutex<()>,
     next: AtomicU64,
     child: Mutex<Child>,
     emit: EventSink,
@@ -144,7 +167,9 @@ impl Client {
         let agents = Arc::new(Mutex::new(crate::agents::State::default()));
         let connection_id = uuid::Uuid::new_v4().to_string();
         let remote_session = Arc::new(AsyncMutex::new(String::new()));
+        let commands = Arc::new(Mutex::new(CommandAdvertisements::default()));
         let client = Arc::new(Self {
+            commands: commands.clone(),
             connection_id: connection_id.clone(),
             prompt_caps:Mutex::new(Value::Null),
             agents: agents.clone(),
@@ -158,6 +183,7 @@ impl Client {
             permissions: permissions.clone(),
             remote: remote_session.clone(),
             turn: Default::default(),
+            turn_dispatch: Default::default(),
             next: AtomicU64::new(1),
             child: Mutex::new(child),
             emit: disconnect_emit,
@@ -179,6 +205,27 @@ impl Client {
                         let u = &v["params"]["update"];
                         if imported.lock().is_ok_and(|replay| replay.as_ref().is_some_and(|history|
                             v["params"]["sessionId"].as_str() != Some(history.session_id.as_str()))) {
+                            continue;
+                        }
+                        if u["sessionUpdate"] == "available_commands_update" {
+                            if let Some(session) = v["params"]["sessionId"].as_str().filter(|id| id.len() <= 4096) {
+                                if let Ok(mut state) = commands.lock() {
+                                    match state.session.as_deref() {
+                                        Some(active) if active == session => {
+                                            if let Some(report) = advertised_commands(u, &connection_id) {
+                                                emit("slash_commands", report);
+                                            }
+                                        }
+                                        // An agent can advertise while setup or replay is still running.
+                                        None if state.initial.len() < 16 || state.initial.contains_key(session) => {
+                                            if let Some(report) = advertised_commands(u, &connection_id) {
+                                                state.initial.insert(session.to_owned(), report);
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
                             continue;
                         }
                         // Restore mode/configuration reports even while history
@@ -375,6 +422,20 @@ impl Client {
         *self.remote.lock().await = remote.to_string();
         Ok(history.turns)
     }
+    pub async fn publish_slash_commands(&self) {
+        let remote = self.remote.lock().await.clone();
+        if let Ok(mut state) = self.commands.lock() {
+            let report = state.initial.remove(&remote);
+            state.initial.clear();
+            state.session = Some(remote);
+            if let Some(report) = report {
+                let _gate = self.emission_gate.lock().unwrap_or_else(|e| e.into_inner());
+                if !self.stopped.load(Ordering::SeqCst) {
+                    (self.emit)("slash_commands", report);
+                }
+            }
+        }
+    }
     pub fn enable_live_selections(&self) {
         self.live_selections.store(true, Ordering::SeqCst);
     }
@@ -439,6 +500,41 @@ impl Client {
         self.request_with_timeout(method, params, duration).await
     }
     async fn request_with_timeout(&self, method: &str, params: Value, duration: Duration) -> Result<Value, String> {
+        self.request_dispatched(method, params, duration, None, || {}).await
+    }
+    pub async fn begin_prompt(&self, interrupt: bool) -> Result<(MutexGuard<'_, ()>, MutexGuard<'_, ()>), String> {
+        let dispatch = if interrupt {
+            tokio::time::timeout(Duration::from_secs(10), self.turn_dispatch.lock()).await
+                .map_err(|_| "The provider is still receiving the previous prompt. Your correction is in the draft.")?
+        } else {
+            self.turn_dispatch.try_lock().map_err(|_| "A response is already starting")?
+        };
+        let turn = match self.turn.try_lock() {
+            Ok(turn) => turn,
+            Err(_) if interrupt => {
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    self.cancel_pending_prompt().await?;
+                    Ok::<_, String>(self.turn.lock().await)
+                }).await.map_err(|_| "The provider did not stop in time. Your correction is in the draft.")??
+            }
+            Err(_) => return Err("A response is already running".into()),
+        };
+        Ok((turn, dispatch))
+    }
+    async fn cancel_pending_prompt(&self) -> Result<(), String> {
+        let prompting = self.pending.lock().await.values().any(|request| request.method == "session/prompt");
+        if !prompting { return Ok(()); }
+        let remote = self.remote.lock().await.clone();
+        self.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":remote}})).await
+    }
+    pub async fn cancel_turn(&self) -> Result<(), String> {
+        let _dispatch = self.turn_dispatch.lock().await;
+        self.cancel_pending_prompt().await
+    }
+    pub async fn request_prompt(&self, params: Value, dispatch: MutexGuard<'_, ()>, on_written: impl FnOnce()) -> Result<Value, String> {
+        self.request_dispatched("session/prompt", params, Duration::from_secs(1800), Some(dispatch), on_written).await
+    }
+    async fn request_dispatched(&self, method: &str, params: Value, duration: Duration, dispatch: Option<MutexGuard<'_, ()>>, on_written: impl FnOnce()) -> Result<Value, String> {
         if !self.is_connected() { return Err(self.diagnostic_error("Provider disconnected; continue the conversation to reconnect")); }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
@@ -460,6 +556,9 @@ impl Client {
             self.pending.lock().await.remove(&id);
             return Err(e);
         }
+        on_written();
+        // A cancellation can now follow this request in wire order.
+        drop(dispatch);
         let result = tokio::time::timeout(
             duration,
             rx,
@@ -538,6 +637,126 @@ mod tests {
         assert!(tail.describe("exited").ends_with("final error"));
         assert_eq!(DiagnosticTail::default().describe("exited"),"exited");
     }
+    #[tokio::test]
+    async fn correction_waits_for_the_cancelled_prompt_before_sending() {
+        let script = r#"
+import json, sys
+
+def read(method):
+    message = json.loads(sys.stdin.readline())
+    assert message["method"] == method, message
+    return message
+
+def reply(request, reason):
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"stopReason": reason}}))
+
+initial = read("session/prompt")
+assert initial["params"]["prompt"][0]["text"] == "original"
+cancel = read("session/cancel")
+assert "id" not in cancel
+assert cancel["params"]["sessionId"] == "remote"
+reply(initial, "cancelled")
+correction = read("session/prompt")
+assert correction["params"]["prompt"][0]["text"] == "correction"
+reply(correction, "end_turn")
+sys.stdin.read()
+"#;
+        let provider = Provider {
+            id: "mock".into(), name: "Mock".into(), executable: test_python(),
+            args: vec!["-u".into(), "-c".into(), script.into()],
+            env: HashMap::new(), cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+        };
+        let client = Client::start_transport(&provider, Arc::new(|_, _| {})).await.unwrap();
+        *client.remote.lock().await = "remote".into();
+        let params = |text| json!({"sessionId":"remote","prompt":[{"type":"text","text":text}]});
+        let (turn, dispatch) = client.begin_prompt(false).await.unwrap();
+        let original = async {
+            let _turn = turn;
+            client.request_prompt(params("original"), dispatch, || {}).await.unwrap()
+        };
+        let interrupt = async {
+            let (_turn, dispatch) = client.begin_prompt(true).await.unwrap();
+            client.request_prompt(params("correction"), dispatch, || {}).await.unwrap()
+        };
+        let (first, second) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(original, interrupt)
+        }).await.expect("both turns should complete");
+        assert_eq!(first["stopReason"], "cancelled");
+        assert_eq!(second["stopReason"], "end_turn");
+    }
+
+    #[tokio::test]
+    async fn slash_commands_capture_setup_and_replace_the_active_session_list() {
+        let script = r#"
+import json, sys
+def advertise(session, commands):
+    print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
+        "sessionId": session, "update": {"sessionUpdate": "available_commands_update", "availableCommands": commands}
+    }}))
+for line in sys.stdin:
+    request = json.loads(line)
+    if request["method"] == "session/new":
+        advertise("chosen", [{"name": "status", "description": "Show status", "input": {"hint": "scope"}}])
+        result = {"sessionId": "chosen"}
+    else:
+        assert request["params"]["prompt"][0]["text"] == "/status workspace"
+        advertise("another", [{"name": "elsewhere", "description": "Other session"}])
+        advertise("chosen", [])
+        result = {"stopReason": "end_turn"}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}))
+"#;
+        let provider = Provider {
+            id: "mock".into(), name: "Mock".into(), executable: test_python(),
+            args: vec!["-u".into(), "-c".into(), script.into()],
+            env: HashMap::new(), cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+        };
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let sink = captured.clone();
+        let client = Client::start_transport(&provider, Arc::new(move |kind, data| {
+            if kind == "slash_commands" { sink.lock().unwrap().push(data); }
+        })).await.unwrap();
+        let timeout = Duration::from_secs(5);
+        let setup = client.request_with_timeout("session/new", json!({}), timeout).await.unwrap();
+        assert!(captured.lock().unwrap().is_empty());
+        *client.remote.lock().await = setup["sessionId"].as_str().unwrap().into();
+        client.publish_slash_commands().await;
+        let prompt = json!({"sessionId":"chosen","prompt":[{"type":"text","text":"/status workspace"}]});
+        client.request_with_timeout("session/prompt", prompt, timeout).await.unwrap();
+        let captured = captured.lock().unwrap();
+        assert_eq!(captured.len(), 2);
+        assert_eq!(captured[0]["commands"], json!([{"name":"status","description":"Show status","hint":"scope"}]));
+        assert_eq!(captured[0]["agentranceConnectionId"], client.connection_id);
+        assert_eq!(captured[1]["commands"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn failed_prompt_write_does_not_acknowledge_the_draft() {
+        let script = r#"
+import json, os, sys, time
+request = json.loads(sys.stdin.readline())
+os.close(0)
+print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {}}))
+time.sleep(15)
+"#;
+        let provider = Provider {
+            id: "mock".into(), name: "Mock".into(), executable: test_python(),
+            args: vec!["-u".into(), "-c".into(), script.into()],
+            env: HashMap::new(), cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+        };
+        let client = Client::start_transport(&provider, Arc::new(|_, _| {})).await.unwrap();
+        let (_turn, dispatch) = client.begin_prompt(true).await.unwrap();
+        client.request_with_timeout("initialize", json!({}), Duration::from_secs(5)).await.unwrap();
+        assert!(client.is_connected(), "the provider still has stdout open");
+        let mut acknowledged = false;
+        let result = tokio::time::timeout(Duration::from_secs(5), client.request_prompt(
+            json!({"sessionId":"remote","prompt":[{"type":"text","text":"correction"}]}),
+            dispatch,
+            || acknowledged = true,
+        )).await.expect("writing to a closed pipe should fail promptly");
+        assert!(result.is_err());
+        assert!(!acknowledged);
+    }
+
     #[tokio::test]
     async fn startup_exit_reports_stderr_without_tool_output() {
         let p=Provider{id:"broken".into(),name:"Broken".into(),executable:test_python(),args:vec!["-u".into(),"-c".into(),"import sys; sys.stdin.readline(); sys.stderr.write('Login required: run provider login'); sys.exit(2)".into()],env:HashMap::new(),cwd:std::env::temp_dir().to_string_lossy().into_owned()};

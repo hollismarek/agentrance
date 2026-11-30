@@ -80,7 +80,7 @@ function App() {
   const defaultProject=(choices:Provider[])=>workspaceProject||initialProject(choices,[]);
   return <><div className="app" inert={recovery.closing||!!recovery.closeError?true:undefined}>
     <Sidebar collapsed={sidebarCollapsed} onToggle={()=>setSidebarCollapsed(value=>!value)} hasProviders={providers.length>0} past={desk.past} panes={visible} starting={desk.starting||!recovery.ready}
-      busyIds={desk.sessions.filter(s=>s.busy||s.resuming||s.changingAgent||s.changingModel).map(s=>s.id)} onRename={desk.rename} onDelete={desk.remove}
+      busyIds={desk.sessions.filter(s=>s.busy||s.correcting||s.resuming||s.changingAgent||s.changingModel).map(s=>s.id)} onRename={desk.rename} onDelete={desk.remove}
       onStart={()=>{withSavedProviders(ready&&recovery.ready,needsSetup,()=>setSettings(true),()=>setNewSession(true))}}
       onOpen={s => {if(recovery.ready)void desk.open(s,ids=>openInWorkspace(ids,s.cwd))}}/>
     <main>

@@ -1,12 +1,31 @@
 import React from 'react';
 import {AttachmentPicker,type AttachmentPickerHandle} from './AttachmentPicker';
+import {matchingSlashCommands,sessionSlashCommands,type SlashCommand} from '../slashCommands';
+import type {ActivityEvent} from '../activity';
 import type {Attachment} from '../attachments';
-export function Composer({text,onText,onSend,canSend,label='Message',sendLabel='Send',attachments=[],onAttachments,onAttachmentBusy,secondaryAction}: {
+export function Composer({text,onText,onSend,canSend,label='Message',sendLabel='Send',sendOnEnter=true,attachments=[],onAttachments,onAttachmentBusy,secondaryAction,commandEvents}: {
+  commandEvents?:ActivityEvent[];
   secondaryAction?:React.ReactNode;
   onAttachmentBusy?:(busy:boolean)=>void;attachments?:Attachment[];onAttachments?:(files:Attachment[])=>void;
-  text:string;onText:(text:string)=>void;onSend:()=>void;canSend:boolean;label?:string;sendLabel?:string;
+  text:string;onText:(text:string)=>void;onSend:()=>void;canSend:boolean;label?:string;sendLabel?:string;sendOnEnter?:boolean;
 }) {
-  const picker=React.createRef<AttachmentPickerHandle>();
+  const picker=React.useRef<AttachmentPickerHandle>(null);
+  const listId=React.useId();
+  const activeOption=React.useRef<HTMLLIElement>(null);
+  const [focused,setFocused]=React.useState(false);
+  const [dismissed,setDismissed]=React.useState<string|null>(null);
+  const [selected,setSelected]=React.useState(0);
+  const slashCommands=React.useMemo(()=>commandEvents?sessionSlashCommands(commandEvents):[],[commandEvents]);
+  const matches=focused&&dismissed!==text?matchingSlashCommands(slashCommands,text):[];
+  const current=Math.min(selected,matches.length-1);
+  const showCommands=current>=0;
+  React.useEffect(()=>activeOption.current?.scrollIntoView?.({block:'nearest'}),[current]);
+  function insert(command:SlashCommand){
+    const value='/'+command.name+(command.hint?' ':'');
+    setDismissed(value);
+    setSelected(0);
+    onText(value);
+  }
   return <footer>
     <textarea rows={3} spellCheck={true} autoCorrect="off" ref={element=>{
       if(!element)return;
@@ -20,7 +39,9 @@ export function Composer({text,onText,onSend,canSend,label='Message',sendLabel='
       });
       observer.observe(element);
       return ()=>observer.disconnect();
-    }} aria-label={label} title="Enter to send · Shift+Enter for a new line" placeholder="Ask a question about your project…" value={text} onChange={e=>onText(e.target.value)}
+    }} aria-label={label} aria-autocomplete={slashCommands.length?'list':undefined}
+      aria-controls={showCommands?listId:undefined} aria-activedescendant={showCommands?listId+'-'+current:undefined}
+      onFocus={()=>{setFocused(true);setSelected(0)}} onBlur={()=>setFocused(false)} title="Enter to send · Shift+Enter for a new line" placeholder="Ask a question about your project…" value={text} onChange={e=>{setDismissed(null);setSelected(0);onText(e.target.value)}}
       onPaste={onAttachments ? e=>{
         const images=Array.from(e.clipboardData.files).filter(file=>file.type.startsWith('image/'));
         if(!images.length){
@@ -35,7 +56,28 @@ export function Composer({text,onText,onSend,canSend,label='Message',sendLabel='
         if(!e.clipboardData.getData?.('text/plain'))e.preventDefault();
         void picker.current.addClipboardImages(images);
       } : undefined}
-      onKeyDown={e=>{if(e.key!=='Enter'||e.shiftKey||e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;e.preventDefault();if(canSend&&!e.repeat)onSend();}}/>
+      onKeyDown={e=>{
+        if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;
+        if(showCommands){
+          if(e.key==='Escape'){e.preventDefault();e.stopPropagation();setDismissed(text);return}
+          if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+            e.preventDefault();
+            setSelected((current+(e.key==='ArrowDown'?1:-1)+matches.length)%matches.length);
+            return;
+          }
+          if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();if(!e.repeat)insert(matches[current]);return}
+        }
+        if(!sendOnEnter||e.key!=='Enter'||e.shiftKey)return;
+        e.preventDefault();
+        if(canSend&&!e.repeat)onSend();
+      }}/>
+    {showCommands&&<ul className="slash-command-list" role="listbox" aria-label="Provider slash commands" id={listId}>
+      {matches.map((command,index)=><li key={command.name} id={listId+'-'+index} role="option" aria-selected={index===current}
+        ref={index===current?activeOption:undefined} onMouseDown={e=>e.preventDefault()} onClick={()=>insert(command)}>
+        <strong>/{command.name}</strong>{command.hint&&<span className="muted"> {command.hint}</span>}
+        {command.description&&<small>{command.description}</small>}
+      </li>)}
+    </ul>}
     <div className="composer-actions">
       {onAttachments&&<AttachmentPicker ref={picker} onBusy={onAttachmentBusy} files={attachments} onFiles={onAttachments}/>}
       {secondaryAction}

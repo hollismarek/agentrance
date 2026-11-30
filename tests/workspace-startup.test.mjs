@@ -184,6 +184,88 @@ test('recorded-prompt acknowledgments cannot clear newer typing',async()=>{
  });
 });
 
+test('a correction uses explicit interruption and stays in the draft if stopping fails',async()=>{
+ await withClosingFixture(async()=>{},async fixture=>{
+  const first=await pendingSend(fixture);
+  await act(async()=>fixture.handlers.get('prompt-accepted')({payload:{id:'chat',submissionId:first.args.submissionId}}));
+  await act(async()=>fixture.state.setDrafts(all=>({...all,chat:{text:'Use the other file',revision:all.chat.revision+1}})));
+  const original=fixture.invoke;
+  let correction,rejectCorrection;
+  fixture.invoke=(command,args)=>{
+   if(command!=='prompt')return original(command,args);
+   correction=args;
+   return new Promise((_,reject)=>{rejectCorrection=reject});
+  };
+  const button=()=>document.querySelector('button.primary');
+  assert.equal(button().textContent,'Stop and send correction');
+  const composer=document.querySelector('textarea');
+  // React's input fallback was selected before jsdom installed a document.
+  composer.attachEvent=()=>{};
+  composer.detachEvent=()=>{};
+  const enter=new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true});
+  await act(async()=>{composer.focus();composer.dispatchEvent(enter)});
+  assert.equal(enter.defaultPrevented,false);
+  assert.equal(correction,undefined);
+  await act(async()=>button().click());
+  assert.equal(correction.interrupt,true);
+  assert.equal(correction.text,'Use the other file');
+  assert.equal(button().textContent,'Stopping…');
+  assert.equal(button().disabled,true);
+  await act(async()=>rejectCorrection(Error('The provider did not stop in time')));
+  assert.equal(composer.value,'Use the other file');
+  assert.equal(button().textContent,'Stop and send correction');
+  await act(async()=>first.resolve());
+ });
+});
+
+test('slash suggestions follow the current provider snapshot and insert without sending',async()=>{
+ await withClosingFixture(async()=>{},async fixture=>{
+  const original=fixture.invoke;
+  fixture.invoke=(command,args)=>command==='resume_session'?Promise.resolve():original(command,args);
+  await act(async()=>fixture.state.desk.resume(fixture.state.sessions[0],{id:'test',name:'Test',cwd:'/project'}));
+  fixture.renderDesk=true;
+  const publish=(kind,data)=>fixture.handlers.get('agent-event')({payload:{kind,data,session:'chat'}});
+  await act(async()=>{
+   publish('connection_started',{agentranceConnectionId:'live'});
+   publish('slash_commands',{agentranceConnectionId:'old',commands:[{name:'stale',description:'Old connection'}]});
+   publish('slash_commands',{agentranceConnectionId:'live',commands:[
+    {name:'status',description:'Show status'},{name:'search',description:'Search project',hint:'query'},
+   ]});
+   fixture.state.setDrafts(all=>({...all,chat:{text:'/',revision:1}}));
+  });
+  const editor=document.querySelector('textarea');
+  editor.attachEvent=()=>{};
+  editor.detachEvent=()=>{};
+  await act(async()=>editor.focus());
+  const options=()=>Array.from(document.querySelectorAll('[role="option"]'));
+  assert.equal(options().length,2);
+  assert.match(options()[1].textContent,/Search project/);
+  await act(async()=>editor.dispatchEvent(new window.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true})));
+  assert.equal(options()[1].getAttribute('aria-selected'),'true');
+  await act(async()=>editor.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true})));
+  assert.equal(editor.value,'/search ');
+  assert.equal(options().length,0);
+  assert.ok(!fixture.calls.some(([command])=>command==='prompt'));
+  await act(async()=>fixture.state.setDrafts(all=>({...all,chat:{text:'/st',revision:3}})));
+  assert.equal(options().length,1);
+  await act(async()=>{
+   publish('slash_commands',{agentranceConnectionId:'live',commands:[
+    {name:'status-detail',description:'Show details'},{name:'status',description:'Show status'},
+   ]});
+   fixture.state.setDrafts(all=>({...all,chat:{text:'/status',revision:4}}));
+  });
+  assert.equal(options()[0].textContent,'/statusShow status');
+  assert.equal(options()[0].getAttribute('aria-selected'),'true');
+  await act(async()=>editor.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true})));
+  assert.equal(editor.value,'/status');
+  assert.ok(!fixture.calls.some(([command])=>command==='prompt'));
+  await act(async()=>fixture.state.setDrafts(all=>({...all,chat:{text:'/st',revision:6}})));
+  assert.equal(options().length,2);
+  await act(async()=>publish('slash_commands',{agentranceConnectionId:'live',commands:[]}));
+  assert.equal(options().length,0);
+ });
+});
+
 test('stacked divider disables at the pane minimums and resizes after the workspace grows',async()=>{
  await withClosingFixture(async()=>{},async fixture=>{
   let height=650,measure;

@@ -17,10 +17,13 @@ export function useSessions(onError: (message:string|string[]) => void) {
   const reconnecting = useRef(new Set<string>());
   const earlyEvents = useRef(new Map<string, ActivityEvent[]>());
   const pendingAcceptance=useRef(new Map<string,{id:string;accepted:()=>void}>());
+  const activeSubmissions=useRef(new Map<string,string>());
+  const corrections=useRef(new Map<string,string>());
   function accept(submissionId:string,id:string){
     const pending=pendingAcceptance.current.get(submissionId);
     if(!pending||pending.id!==id||deleted.current.has(id))return;
     pendingAcceptance.current.delete(submissionId);pending.accepted();
+    return true;
   }
   const listenersReady = useRef<Promise<unknown>>(Promise.resolve());
   const refresh = useCallback(() => invoke<SavedSession[]>('history').then(rows => {
@@ -38,11 +41,17 @@ export function useSessions(onError: (message:string|string[]) => void) {
       if (buffered) buffered.push(e);
       setSessions(all => all.map(s => s.id !== e.session ? s : {...s,items:mergeEvents(s.items,[e]),
         busy:['done','disconnected','session_closed'].includes(e.kind) ? false : s.busy,
+        canCorrect:['done','disconnected','session_closed'].includes(e.kind) ? false : s.canCorrect,
         live:['disconnected','session_closed'].includes(e.kind) ? false : s.live,
         identity:e.kind === 'identity' ? e.data : s.identity}));
     });
     const errors = listen<string>('history-error',({payload}) => onError(payload));
-    const accepted=listen<{id:string;submissionId:string}>('prompt-accepted',({payload})=>accept(payload.submissionId,payload.id));
+    const accepted=listen<{id:string;submissionId:string}>('prompt-accepted',({payload:{id,submissionId}})=>{
+      if(!accept(submissionId,id))return;
+      activeSubmissions.current.set(id,submissionId);
+      if(corrections.current.get(id)===submissionId)corrections.current.delete(id);
+      setSessions(all=>all.map(s=>s.id===id?{...s,busy:true,canCorrect:true,correcting:false}:s));
+    });
     listenersReady.current = Promise.all([subscription,errors,accepted]);
     listenersReady.current.catch(e => onError(String(e)));
     return () => {subscription.then(f => f()).catch(()=>{});errors.then(f => f()).catch(()=>{});accepted.then(f=>f()).catch(()=>{})};
@@ -84,15 +93,33 @@ export function useSessions(onError: (message:string|string[]) => void) {
     setStarting(true);
     try{onOpened([await fresh(provider)])}catch(e){onError(String(e))}finally{setStarting(false)}
   }
-  async function send(ids:string[],text:string,attachments:Attachment[]=[],labels:Record<string,string>={},errors:string[]=[],onAccepted?:(id:string)=>void) {
+  async function send(ids:string[],text:string,attachments:Attachment[]=[],labels:Record<string,string>={},errors:string[]=[],onAccepted?:(id:string)=>void,interrupt=false) {
     if (!text.trim()&&!attachments.length) return [];
     return Promise.all(ids.map(async id => {
-      setSessions(a => a.map(s => s.id === id ? {...s,busy:true} : s));
+      if(corrections.current.has(id))return false;
       const submissionId=crypto.randomUUID();
-      if(onAccepted)pendingAcceptance.current.set(submissionId,{id,accepted:()=>onAccepted(id)});
-      try {await listenersReady.current;await invoke('prompt',{id,text,attachments,submissionId});accept(submissionId,id);return true}
-      catch(e){reportSendFailure(errors,labels[id],e,onError);setSessions(a => a.map(s => s.id === id ? {...s,busy:false} : s));return false}
-      finally{pendingAcceptance.current.delete(submissionId)}
+      if(interrupt)corrections.current.set(id,submissionId);
+      else activeSubmissions.current.set(id,submissionId);
+      setSessions(all=>all.map(s=>s.id!==id?s:interrupt?{...s,correcting:true}:{...s,busy:true,canCorrect:false}));
+      pendingAcceptance.current.set(submissionId,{id,accepted:()=>onAccepted?.(id)});
+      try {
+        await listenersReady.current;
+        await invoke('prompt',{id,text,attachments,submissionId,...(interrupt?{interrupt:true}:{})});
+        accept(submissionId,id);
+        return true;
+      } catch(e) {
+        reportSendFailure(errors,labels[id],e,onError);
+        if(activeSubmissions.current.get(id)===submissionId)
+          setSessions(all=>all.map(s=>s.id===id?{...s,busy:false,canCorrect:false}:s));
+        return false;
+      } finally {
+        pendingAcceptance.current.delete(submissionId);
+        if(activeSubmissions.current.get(id)===submissionId)activeSubmissions.current.delete(id);
+        if(corrections.current.get(id)===submissionId){
+          corrections.current.delete(id);
+          setSessions(all=>all.map(s=>s.id===id?{...s,correcting:false}:s));
+        }
+      }
     }));
   }
   async function compare(providers:Provider[],question:string,attachments:Attachment[],onOpened:(ids:string[])=>void) {

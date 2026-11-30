@@ -1,11 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import React from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
 import {build} from 'esbuild';
 import {createRequire} from 'node:module';
-const result=await build({entryPoints:['src/components/Composer.tsx'],bundle:true,format:'cjs',platform:'node',write:false});
+const result=await build({entryPoints:['src/components/Composer.tsx'],bundle:true,format:'cjs',platform:'node',external:['react'],write:false});
 const module={exports:{}};new Function('require','module','exports',result.outputFiles[0].text)(createRequire(import.meta.url),module,module.exports);
 const {Composer}=module.exports;
-function editor(id,events,canSend=true){const element=Composer({text:id,onText:text=>events.push(['draft',id,text]),onSend:()=>events.push(['send',id]),canSend});return element.props.children[0].props;}
+function editor(id,events,canSend=true){
+ let prompt;
+ function Capture(){
+  const element=Composer({text:id,onText:text=>events.push(['draft',id,text]),onSend:()=>events.push(['send',id]),canSend});
+  prompt=element.props.children[0].props;
+  return element;
+ }
+ renderToStaticMarkup(React.createElement(Capture));
+ return prompt;
+}
 function key(overrides={}){return {key:'Enter',shiftKey:false,repeat:false,nativeEvent:{},preventDefault(){this.prevented=true},...overrides};}
 test('typing and Enter affect only the composer owning that conversation',()=>{
  const events=[];const a=editor('a',events),b=editor('b',events);

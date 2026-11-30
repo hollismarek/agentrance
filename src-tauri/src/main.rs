@@ -208,6 +208,7 @@ async fn new_session(app: tauri::AppHandle, mut provider: Provider) -> Result<St
     event(&app, &id, "identity", client.recorded_handshake(init));
     event(&app, &id, "agent_state", agent_state);
     client.enable_live_selections();
+    client.publish_slash_commands().await;
     state.clients.lock().await.insert(id.clone(), client);
     Ok(id)
 }
@@ -302,6 +303,7 @@ async fn resume_session(
     event(&app, &id, "connection_started", client.recorded_handshake(init));
     event(&app, &id, "agent_state", agent_state);
     client.enable_live_selections();
+    client.publish_slash_commands().await;
     state.clients.lock().await.insert(id.clone(), client);
     if !selection_warnings.is_empty() {
         let _ = app.emit("history-error", selection_warnings.join("\n"));
@@ -355,7 +357,7 @@ async fn set_model(app: tauri::AppHandle, id: String, model_id: String) -> Resul
     Ok(())
 }
 #[tauri::command]
-async fn prompt(app: tauri::AppHandle, id: String, text: String, attachments: Option<Vec<attachments::Attachment>>, submission_id: Option<String>) -> Result<(), String> {
+async fn prompt(app: tauri::AppHandle, id: String, text: String, attachments: Option<Vec<attachments::Attachment>>, submission_id: Option<String>, interrupt: Option<bool>) -> Result<(), String> {
     let client = app
         .state::<AppState>()
         .clients
@@ -364,28 +366,24 @@ async fn prompt(app: tauri::AppHandle, id: String, text: String, attachments: Op
         .get(&id)
         .cloned()
         .ok_or("Session is historical; start a fresh session")?;
-    let _busy = client
-        .turn
-        .try_lock()
-        .map_err(|_| "A response is already running")?;
     if !client.is_connected() { return Err("Provider disconnected; continue the conversation to reconnect".into()); }
     let files=attachments.unwrap_or_default();
     let caps=client.prompt_caps.lock().map_err(|e|e.to_string())?.clone();
     let blocks=attachments::prompt(&text,&files,&caps)?;
+    let (_busy, dispatch) = client.begin_prompt(interrupt.unwrap_or(false)).await?;
+    if !client.is_connected() { return Err("Provider disconnected; continue the conversation to reconnect".into()); }
     let display=if files.is_empty(){text.clone()}else{format!("{}\n\nAttached: {}",text,files.iter().map(|f|f.name.as_str()).collect::<Vec<_>>().join(", "))};
     record_event(&app, &id, "user", json!(display))
         .ok_or("Could not record this prompt in history; your draft has been kept")?;
     // Only acknowledge after validation and successful history persistence.
     // The long-running prompt invocation itself resolves after the response.
-    if let Some(submission_id) = submission_id {
-        let _ = app.emit("prompt-accepted", json!({"id":id,"submissionId":submission_id}));
-    }
     let remote = client.remote.lock().await.clone();
     let result = client
-        .request(
-            "session/prompt",
-            json!({"sessionId":remote,"prompt":blocks}),
-        )
+        .request_prompt(json!({"sessionId":remote,"prompt":blocks}), dispatch, || {
+            if let Some(submission_id) = submission_id {
+                let _ = app.emit("prompt-accepted", json!({"id":id,"submissionId":submission_id}));
+            }
+        })
         .await;
     // Closing/reconnecting may replace this process while a prompt unwinds.
     if !app
@@ -401,7 +399,8 @@ async fn prompt(app: tauri::AppHandle, id: String, text: String, attachments: Op
     if let Err(e) = &result {
         event(&app, &id, "error", json!(e));
     }
-    event(&app, &id, "done", json!(null));
+    let stop_reason = result.as_ref().ok().and_then(|reply| reply["stopReason"].as_str());
+    event(&app, &id, "done", json!({"stopReason":stop_reason}));
     result.map(|_| ())
 }
 #[tauri::command]
@@ -433,10 +432,7 @@ async fn cancel(app: tauri::AppHandle, id: String) -> Result<(), String> {
         .get(&id)
         .cloned()
         .ok_or("Session closed")?;
-    let remote = client.remote.lock().await.clone();
-    client
-        .send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":remote}}))
-        .await
+    client.cancel_turn().await
 }
 #[tauri::command]
 async fn close_session(app: tauri::AppHandle, id: String) -> Result<(), String> {

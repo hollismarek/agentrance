@@ -23,7 +23,11 @@ implemented.
 
 ## Features
 
-- Streamed chat with independent sessions, drafts, and composers.
+- Streamed chat with independent sessions, drafts, and composers. While a reply
+  streams, write a follow-up and choose **Stop and send correction** to send it
+  after the provider stops the active turn.
+- Type `/` in a live conversation to browse commands advertised by its ACP provider.
+  Pick a command to fill the prompt, then add any arguments and send it.
 - Recovery of open tabs, pane layouts and text drafts after restart; restored
   conversations stay disconnected until explicitly continued. Attachment contents
   are not restored; recovered drafts list files that need reattaching.
