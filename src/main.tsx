@@ -1,9 +1,11 @@
 import {invoke} from '@tauri-apps/api/core';
-import React, {useEffect, useMemo, useState, useReducer, lazy, Suspense} from 'react';
+import React, {useCallback, useEffect, useMemo, useState, useReducer, lazy, Suspense} from 'react';
 import {createRoot} from 'react-dom/client';
 import {withSavedProviders} from './providerSetup';
 import {useTheme} from './useTheme';
+import {EditorPreference,useEditorPreference} from './useEditorPreference';
 import {useProviders} from './useProviders';
+import type {ProjectFileLocation} from './components/ProjectFileView';
 import type {ConversationFindRequest} from './components/SessionPane';
 import {WorkspaceLayout} from './components/WorkspaceLayout';
 import {WorkspaceDialog} from './components/WorkspaceDialog';
@@ -30,6 +32,7 @@ import {initialWorkspaces,workspacesReducer} from './namedWorkspaces';
 import {type Drafts} from './drafts';
 const ConversationSearchDialog=lazy(()=>import('./components/ConversationSearchDialog'));
 const ProjectBrowserDialog=lazy(()=>import('./components/ProjectBrowserDialog'));
+const ReferencedFileDialog=lazy(()=>import('./components/ReferencedFileDialog'));
 const GitDiffDialog=lazy(()=>import('./components/GitDiffDialog'));
 
 function App() {
@@ -38,6 +41,8 @@ function App() {
   const [comparison,setComparison]=useState(false);
   const [gitDiff,setGitDiff]=useState(false);
   const [projectFiles,setProjectFiles]=useState(false);
+  const [reference,setReference]=useState<{project:string;location:ProjectFileLocation}|null>(null);
+  const openReference=useCallback((location:ProjectFileLocation,project:string)=>setReference({project,location}),[]);
   const [searchConversations,setSearchConversations]=useState(false);
   const [findRequest,setFindRequest]=useState<ConversationFindRequest|null>(null);
   const [newSession,setNewSession]=useState(false);
@@ -76,6 +81,7 @@ function App() {
   const recovery=useWorkspaceRecovery(workspaces,drafts,dispatchWorkspaces,setDrafts,desk.restore,setError);
   const {ready,channel,providers,selected,setSelected,save,needsSetup,detected,detecting,discoveryError,discover}=useProviders(setError);
   const theme=useTheme(channel);
+  const editor=useEditorPreference(channel);
   useEffect(()=>{if(needsSetup)setSettings(true)},[needsSetup]);
   const sessionIds=desk.sessions.map(s=>s.id).join(',');
   useEffect(()=>{if(!recovery.ready)return;dispatchWorkspaces({type:'retain',ids:desk.sessions.map(s=>s.id)});setDrafts(d=>Object.fromEntries(desk.sessions.map(s=>[s.id,d[s.id]??{text:'',revision:0,attachments:[]}])))},[sessionIds,recovery.ready]);
@@ -86,9 +92,9 @@ function App() {
   const focusedProject=activeSessions.find(session=>session.id===workspace.selected[workspace.focus])?.cwd;
   const workspaceProject=active.project||focusedProject||(active.id==='default'?recovery.recentProjects[0]:undefined);
   const defaultProject=(choices:Provider[])=>workspaceProject||initialProject(choices,[]);
-  return <><div className="app" inert={recovery.closing||!!recovery.closeError?true:undefined}>
+  return <EditorPreference.Provider value={editor.editor}><div className="app" inert={recovery.closing||!!recovery.closeError?true:undefined}>
     <Sidebar collapsed={sidebarCollapsed} onToggle={()=>setSidebarCollapsed(value=>!value)} hasProviders={providers.length>0} past={desk.past} panes={visible} starting={desk.starting||!recovery.ready}
-      busyIds={desk.sessions.filter(s=>s.busy||s.correcting||s.resuming||s.changingAgent||s.changingModel).map(s=>s.id)} onRename={desk.rename} onDelete={desk.remove}
+      busyIds={desk.sessions.filter(s=>s.busy||s.correcting||s.compacting||s.resuming||s.changingAgent||s.changingModel).map(s=>s.id)} onRename={desk.rename} onDelete={desk.remove}
       onStart={()=>{withSavedProviders(ready&&recovery.ready,needsSetup,()=>setSettings(true),()=>setNewSession(true))}}
       onOpen={s => {if(recovery.ready)void desk.open(s,ids=>openInWorkspace(ids,s.cwd))}}/>
     <main>
@@ -103,7 +109,7 @@ function App() {
         <button disabled={cancellingRestore} onClick={()=>void cancelRestore()}>Cancel restore</button>
       </div>}
       {error && <div role="alert" className="error"><button onClick={() => setError('')}>Dismiss</button>{(typeof error==='string'?[error]:error).map((text,index)=><ProviderError key={index} text={text}/>)}</div>}
-      <WorkspaceLayout findRequest={findRequest} onFindHandled={()=>setFindRequest(null)} workspaceId={active.id} workspace={workspace} dispatch={dispatch} desk={desk} providers={providers} drafts={drafts} setDrafts={setDrafts} onHelp={(id,topic)=>setHelp({topic:topic??'models',sessionId:id})}/>
+      <WorkspaceLayout onOpenFile={openReference} findRequest={findRequest} onFindHandled={()=>setFindRequest(null)} workspaceId={active.id} workspace={workspace} dispatch={dispatch} desk={desk} providers={providers} drafts={drafts} setDrafts={setDrafts} onHelp={(id,topic)=>setHelp({topic:topic??'models',sessionId:id})}/>
     </main>
     {workspaceDialog&&<WorkspaceDialog entry={workspaceDialog==='edit'?active:undefined} entries={workspaces.entries} projects={projects}
       onDelete={()=>{dispatchWorkspaces({type:'delete',id:active.id});setWorkspaceDialog(null)}}
@@ -132,6 +138,7 @@ function App() {
         setFindRequest(turn==null?null:{sessionId:session.id,query,turn});
       });
     }}/></Suspense>}
+    {reference&&<Suspense fallback={null}><ReferencedFileDialog {...reference} onClose={()=>setReference(null)}/></Suspense>}
     {projectFiles&&<Suspense fallback={null}><ProjectBrowserDialog initialProject={focusedProject||defaultProject(providers)} projects={projects} onClose={()=>setProjectFiles(false)}/></Suspense>}
     {gitDiff&&<Suspense fallback={null}><GitDiffDialog initialProject={focusedProject||defaultProject(providers)} projects={projects} onClose={()=>setGitDiff(false)}/></Suspense>}
     {help&&<HelpDialog initialTopic={help.topic} initialSessionId={help.sessionId} sessions={activeSessions} onClose={()=>setHelp(null)}/>}
@@ -139,7 +146,7 @@ function App() {
       onOpen={async(provider,id,title)=>{const cwd=await desk.openProviderSession(provider,id,title,openInWorkspace);recovery.rememberProject(cwd)}}/>}
     {backup&&<BackupDialog onClose={()=>setBackup(false)} flushWorkspace={recovery.flushWorkspace} profile={backupProfile}
       onStaged={()=>setBackupProfile(profile=>({pending:true,hasPrevious:profile?.hasPrevious??false}))}/>}
-    {settings && ready && <ProviderSettings providers={providers} detected={detected} detecting={detecting} discoveryError={discoveryError} onDiscover={discover} theme={theme.preference} onTheme={theme.choose} onSave={async providers=>{await save(providers);setSettings(false)}} onClose={() => setSettings(false)}/>}
-  </div><CloseRecoveryDialog returnFocus={recovery.closeFocus} saving={recovery.closing} error={recovery.closeError} onRetry={()=>void recovery.retryClose()} onKeepWorking={recovery.keepWorking} onQuit={()=>void recovery.quitWithoutSaving()}/></>;
+    {settings && ready && <ProviderSettings editor={editor.editor} onEditor={editor.choose} providers={providers} detected={detected} detecting={detecting} discoveryError={discoveryError} onDiscover={discover} theme={theme.preference} onTheme={theme.choose} onSave={async providers=>{await save(providers);setSettings(false)}} onClose={() => setSettings(false)}/>}
+  </div><CloseRecoveryDialog returnFocus={recovery.closeFocus} saving={recovery.closing} error={recovery.closeError} onRetry={()=>void recovery.retryClose()} onKeepWorking={recovery.keepWorking} onQuit={()=>void recovery.quitWithoutSaving()}/></EditorPreference.Provider>;
 }
 createRoot(document.getElementById('root')!).render(<ErrorBoundary label="Agentrance"><App/></ErrorBoundary>);

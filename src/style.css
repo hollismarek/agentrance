@@ -234,7 +234,9 @@ select:disabled,.agent-selector select:disabled{opacity:1;color:#596269;-webkit-
 /* Three initial lines, growing to ten; larger prompts scroll within the editor.
    Heights include 20px padding and the two 1px borders (border-box). */
 .workspace footer textarea{resize:none;line-height:20px;min-height:82px;max-height:222px;overflow-y:auto}
-.workspace footer .composer-actions{margin-top:5px}
+.workspace footer .composer-actions{margin-top:5px;flex-wrap:wrap;gap:4px 5px}
+.workspace .composer-actions>.attachment-picker{flex:0 1 auto;min-width:0}
+.workspace .composer-actions>.attachment-picker[data-has-files]{flex:1 1 60px;min-width:36px}
 .workspace .pane-title{padding:var(--pane-summary-padding,5px) 8px}
 .workspace .activity-panel{max-height:35%}
 .workspace .messages{padding:14px}
@@ -559,3 +561,15 @@ html,body,#root{overflow:clip}
 .slash-command-list li{padding:4px 7px;border-radius:4px;overflow-wrap:anywhere;cursor:pointer}
 .slash-command-list li[aria-selected=true],.slash-command-list li:hover{outline:1px solid var(--focus);outline-offset:-1px}
 .slash-command-list small{display:block}
+
+.context-reading{display:inline-flex;flex:none;align-items:center;gap:5px;font-size:12px;white-space:nowrap}
+.context-reading meter{width:36px}
+.workspace .composer-actions>.context-reading{margin-inline-end:auto}
+.workspace .composer-actions>button:is(.primary,.compact-context-button){padding:3px 6px;font-size:12px;line-height:1.25}
+.compaction-entry{margin:6px 0;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--control);overflow-wrap:anywhere}
+.compaction-entry small{display:block}
+
+.answer-markdown .code-reference{color:var(--accent-text);text-decoration:underline;cursor:pointer}
+.answer-code-block{position:relative}
+.answer-code-block>.copy-action{display:flex;justify-content:flex-end}
+.editor-launch-error{flex-basis:100%;overflow-wrap:anywhere}

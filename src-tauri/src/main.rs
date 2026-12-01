@@ -18,6 +18,7 @@ mod provider_sessions;
 mod project_brief;
 mod git_diff;
 mod project_file;
+mod project_editor;
 mod project_browser;
 mod history_search;
 use rusqlite::{params, Connection};
@@ -182,7 +183,7 @@ async fn new_session(app: tauri::AppHandle, mut provider: Provider) -> Result<St
     let id = uuid::Uuid::new_v4().to_string();
     provider.cwd = platform::project_directory(std::path::Path::new(&provider.cwd))?;
     let client = acp::Client::start(app.clone(), id.clone(), &provider).await?;
-    let init=client.request("initialize",json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"agent-desk","version":"0.1.0"}})).await?;
+    let init=client.initialize().await?;
     *client.prompt_caps.lock().map_err(|e|e.to_string())?=init["agentCapabilities"]["promptCapabilities"].clone();
     if init["protocolVersion"] != 1 {
         return Err("Provider did not negotiate ACP v1".into());
@@ -287,7 +288,7 @@ async fn resume_session(
         storage::save_agent_preferences(&db, &id, &preferences).map_err(|e| e.to_string())?;
     }
     let client = acp::Client::start(app.clone(), id.clone(), &provider).await?;
-    let init=client.request("initialize",json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"agent-desk","version":"0.1.0"}})).await?;
+    let init=client.initialize().await?;
     *client.prompt_caps.lock().map_err(|e|e.to_string())?=init["agentCapabilities"]["promptCapabilities"].clone();
     if init["protocolVersion"] != 1 {
         return Err("Provider did not negotiate ACP v1".into());
@@ -412,6 +413,12 @@ async fn prompt(app: tauri::AppHandle, id: String, text: String, attachments: Op
         desktop_attention::notify_in_background(&app, "A response is complete.");
     }
     result.map(|_| ())
+}
+#[tauri::command]
+async fn compact_kiro(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let client = app.state::<AppState>().clients.lock().await.get(&id).cloned()
+        .ok_or("Continue the conversation before compacting context")?;
+    client.compact_kiro().await
 }
 #[tauri::command]
 async fn permission(
@@ -599,6 +606,7 @@ fn main() {
             git_diff::git_diff_files,
             git_diff::git_diff_file,
             project_file::read_project_file,
+            project_editor::open_project_in_editor,
             project_file::working_file_available,
             project_browser::list_project_directory,
             history_search::search_conversations,
@@ -620,6 +628,7 @@ fn main() {
             set_agent,
             set_model,
             prompt,
+            compact_kiro,
             permission,
             cancel,
             history,

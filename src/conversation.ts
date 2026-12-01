@@ -1,12 +1,46 @@
 import type {ActivityEvent} from './activity';
-export type ChatTurn={key:string;question:string|null;answer:string;errors:string[];complete:boolean;stopReason?:string};
+import {contextMeasurement,type ContextMeasurement} from './contextUsage';
+export type Compaction={id:string;offset:number;status:string;summary:string;error?:string;before?:ContextMeasurement;after?:ContextMeasurement};
+export type ChatTurn={key:string;question:string|null;answer:string;errors:string[];complete:boolean;stopReason?:string;compactions?:Compaction[]};
 export function conversationTurns(events:ActivityEvent[],busy=false):ChatTurn[]{
   const turns:ChatTurn[]=[];let current:ChatTurn|undefined;
+  const compactions=new Map<string,Compaction>();
+  let usage:ContextMeasurement|undefined;
+  let awaitingUsage:Compaction|undefined;
   const finish=()=>{if(current)current.complete=true};
   const begin=(key:string,question:string|null)=>{current={key,question,answer:'',errors:[],complete:false};turns.push(current);return current};
   for(const [index,e] of events.entries()){
     const key=String(e.seq??`event-${index}`);
-    if(e.kind==='user'&&typeof e.data==='string'){finish();begin(key,e.data)}
+    if(e.kind==='session_usage'){
+      usage=contextMeasurement(e.data);
+      if(usage&&awaitingUsage){
+        awaitingUsage.after=usage;
+        awaitingUsage=undefined;
+      }
+    }else if((e.kind==='compaction'||e.kind==='compaction_chunk')&&typeof e.data?.compactionId==='string'){
+      const id=e.data.compactionId;
+      let compaction=compactions.get(id);
+      if(!compaction){
+        const standalone=!current||current.complete;
+        const turn=standalone?begin(key,null):current!;
+        compaction={id,offset:turn.answer.length,status:'in_progress',summary:'',before:usage};
+        compactions.set(id,compaction);
+        (turn.compactions??=[]).push(compaction);
+        awaitingUsage=undefined;
+        if(standalone)finish();
+      }
+      if(e.kind==='compaction_chunk'){
+        if(typeof e.data.text==='string')compaction.summary+=(e.data.text).slice(0,Math.max(0,65_536-compaction.summary.length));
+      }else{
+        if(e.data.status==='completed'&&compaction.status!=='completed')awaitingUsage=compaction;
+        if(typeof e.data.status==='string')compaction.status=e.data.status;
+        if(e.data.summary===null||typeof e.data.summary==='string')compaction.summary=e.data.summary??'';
+        if(e.data.error===null||typeof e.data.error==='string')compaction.error=e.data.error??undefined;
+      }
+    }else if(e.kind==='user'&&typeof e.data==='string'){
+      awaitingUsage=undefined;
+      finish();begin(key,e.data);
+    }
     else if(e.kind==='delta'&&typeof e.data==='string'){
       if(!current||current.complete)begin(key,null);
       current!.answer+=e.data;
@@ -17,7 +51,11 @@ export function conversationTurns(events:ActivityEvent[],busy=false):ChatTurn[]{
       const reason=(e.data as {stopReason?:unknown}|null)?.stopReason;
       if(current&&!current.complete&&typeof reason==='string')current.stopReason=reason;
       finish();
-    }else if(['disconnected','session_closed','connection_started'].includes(e.kind))finish();
+    }else if(['disconnected','session_closed','connection_started','identity'].includes(e.kind)){
+      usage=undefined;
+      awaitingUsage=undefined;
+      if(e.kind!=='identity')finish();
+    }
   }
   if(!busy)finish(); // Legacy saved logs may not contain a turn-end event.
   return turns;

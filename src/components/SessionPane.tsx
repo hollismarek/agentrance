@@ -8,6 +8,8 @@ import {ActivityPanel} from '../ActivityPanel';
 import {conversationTurns,questionAndAnswer} from '../conversation';
 import {CopyButton} from './CopyButton';
 import {AnswerMarkdown} from './AnswerMarkdown';
+import type {ProjectFileLocation} from './ProjectFileView';
+import {CompactionEntry} from './CompactionEntry';
 import type {Session} from '../types';
 import {agentSelection,agentName,modelSelection} from '../agents';
 import {AgentSelector} from './AgentSelector';
@@ -15,7 +17,8 @@ import {chatTitle} from '../history';
 import {ErrorBoundary} from './ErrorBoundary';
 export type ConversationFindRequest={sessionId:string;query:string;turn:number};
 
-export function SessionPane({session:s, onPermission, onCancel, onResume, resumeAvailable, onAgent, onModel, onHelp, onConnectionDetails, onUsage, findRequest, onFindHandled, children,scrollPositions}: {
+export function SessionPane({session:s, onPermission, onCancel, onResume, resumeAvailable, onAgent, onModel, onHelp, onConnectionDetails, onUsage, onOpenFile, findRequest, onFindHandled, children,scrollPositions}: {
+  onOpenFile?:(location:ProjectFileLocation,project:string)=>void;
   scrollPositions?:TranscriptPositions;
   findRequest?:ConversationFindRequest; onFindHandled?:()=>void;
   children?:React.ReactNode; onHelp:()=>void; onConnectionDetails?:()=>void; onUsage?:()=>void; onModel:(id:string)=>void; onAgent:(id:string)=>void; session: Session; onResume: () => void; resumeAvailable: boolean; onPermission: (request: unknown, option: string | null) => Promise<void>; onCancel: () => void;
@@ -66,16 +69,33 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
       </details>
     </div>
     {finding&&<FindBar label="Find in conversation" find={find} inputRef={findInput} onClose={()=>{setFinding(false);findButton.current?.focus()}}/>}
-    <div className="messages" ref={scroll.body} onScroll={scroll.onScroll}><div ref={scroll.content}>{turns.map((turn,index)=><section className="chat-turn" key={turn.key} data-find-active={finding&&find.active===index||undefined} ref={finding&&find.active===index?foundTurn:undefined}>
-      {turn.question!==null&&<div className="message user"><div className="message-heading"><label>You</label><CopyButton text={turn.question} label="Copy question"/></div><div>{turn.question}</div></div>}
-      {turn.answer&&<div className="message delta"><div className="message-heading"><label>{s.provider}</label><div className="message-actions"><CopyButton text={turn.answer} label="Copy answer" disabled={!turn.complete}/>{turn.question!==null&&<CopyButton text={questionAndAnswer(turn,s.provider)} label="Copy Q&A" disabled={!turn.complete}/>}</div></div><AnswerMarkdown text={turn.answer}/></div>}
-      {turn.stopReason==='cancelled'&&<p className="muted">Stopped</p>}
-      {turn.errors.map((error,i)=><div className="message error" key={i}><label>Error</label><ProviderError text={error}/></div>)}
-    </section>)}{(s.busy||s.correcting)&&<p className="muted">{s.correcting?'Stopping before sending correction…':'Responding…'}</p>}</div></div>
+    <div className="messages" ref={scroll.body} onScroll={scroll.onScroll}><div ref={scroll.content}>{turns.map((turn,index)=>{
+      const answerHeading=<div className="message-heading"><label>{s.provider}</label><div className="message-actions">
+        <CopyButton text={turn.answer} label="Copy answer" disabled={!turn.complete}/>
+        {turn.question!==null&&<CopyButton text={questionAndAnswer(turn,s.provider)} label="Copy Q&A" disabled={!turn.complete}/>}
+      </div></div>;
+      const entries=turn.compactions??[];
+      let offset=0;
+      const ordered=entries.map(entry=>{
+        const from=offset;
+        offset=entry.offset;
+        return <React.Fragment key={entry.id}>
+          {offset>from&&<div className="message delta">{from===0&&answerHeading}<AnswerMarkdown text={turn.answer.slice(from,offset)} project={s.cwd} onOpenFile={onOpenFile}/></div>}
+          <CompactionEntry entry={entry}/>
+        </React.Fragment>;
+      });
+      return <section className="chat-turn" key={turn.key} data-find-active={finding&&find.active===index||undefined} ref={finding&&find.active===index?foundTurn:undefined}>
+        {turn.question!==null&&<div className="message user"><div className="message-heading"><label>You</label><CopyButton text={turn.question} label="Copy question"/></div><div>{turn.question}</div></div>}
+        {ordered}
+        {turn.answer.length>offset&&<div className="message delta">{offset===0&&answerHeading}<AnswerMarkdown text={turn.answer.slice(offset)} project={s.cwd} onOpenFile={onOpenFile}/></div>}
+        {turn.stopReason==='cancelled'&&<p className="muted">Stopped</p>}
+        {turn.errors.map((error,i)=><div className="message error" key={i}><label>Error</label><ProviderError text={error}/></div>)}
+      </section>;
+    })}{(s.busy||s.correcting||s.compacting)&&<p className="muted">{s.correcting?'Stopping before sending correction…':s.compacting?'Compacting context…':'Responding…'}</p>}</div></div>
     <ErrorBoundary key={s.id} label="Activity inspector">
       <ActivityPanel events={s.items} live={s.live} provider={s.provider} onPermission={onPermission}
-        agentControl={<><AgentSelector selection={selection} live={s.live} busy={s.busy||!!s.correcting||!!s.resuming||!!s.changingModel} changing={!!s.changingAgent} onChange={onAgent}/>
-          <AgentSelector label="Model" selection={model} live={s.live} busy={s.busy||!!s.correcting||!!s.resuming||!!s.changingAgent} changing={!!s.changingModel} onChange={onModel}/><button className="session-help" title="Agent and model details in Help" aria-label="Help for this conversation" onClick={onHelp}>?</button></>}/>
+        agentControl={<><AgentSelector selection={selection} live={s.live} busy={s.busy||!!s.correcting||!!s.compacting||!!s.resuming||!!s.changingModel} changing={!!s.changingAgent} onChange={onAgent}/>
+          <AgentSelector label="Model" selection={model} live={s.live} busy={s.busy||!!s.correcting||!!s.compacting||!!s.resuming||!!s.changingAgent} changing={!!s.changingModel} onChange={onModel}/><button className="session-help" title="Agent and model details in Help" aria-label="Help for this conversation" onClick={onHelp}>?</button></>}/>
     </ErrorBoundary>
     {s.busy && <button disabled={!!s.correcting||!s.canCorrect} onClick={onCancel}>Stop response</button>}
     {!s.live && <div className="resume-conversation" role="status">

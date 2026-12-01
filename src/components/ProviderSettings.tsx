@@ -2,11 +2,13 @@ import React,{useEffect,useRef,useState} from 'react';
 import type {Provider} from '../types';
 import type {ThemePreference} from '../theme';
 import {toProviderForm,providersFromForms,uniqueProvider,providerIsConfigured,providerPreset,type ProviderForm} from '../providerForms';
-export function ProviderSettings({providers,onSave,onClose,theme='system',onTheme,detected=[],detecting=false,discoveryError='',onDiscover}: {
+export function ProviderSettings({providers,onSave,onClose,theme='system',onTheme,detected=[],detecting=false,discoveryError='',onDiscover,editor,onEditor}: {
   providers:Provider[];onSave:(p:Provider[])=>Promise<void>;onClose:()=>void;
+  editor?:string;onEditor?:(path:string)=>void;
   theme?:ThemePreference;onTheme?:(value:ThemePreference)=>void;
   detected?:Provider[];detecting?:boolean;discoveryError?:string;onDiscover?:()=>Promise<Provider[]>;
 }) {
+  const [editorPath,setEditorPath]=useState(editor??'');
   const [forms,setForms]=useState(()=>providers.map(toProviderForm));
   const [sharedProject,setSharedProject]=useState(providers[0]?.cwd??'');
   const [kind,setKind]=useState<Parameters<typeof providerPreset>[0]>('custom');
@@ -22,7 +24,7 @@ export function ProviderSettings({providers,onSave,onClose,theme='system',onThem
   function add(provider:Provider){setForms(all=>[...all,toProviderForm(uniqueProvider(provider,all,sharedProject||all[0]?.cwd||''))])}
   async function save(){
     if(saving)return;setSaving(true);setError('');
-    try{await onSave(providersFromForms(forms))}catch(e){setError(String(e))}finally{setSaving(false)}
+    try{await onSave(providersFromForms(forms));onEditor?.(editorPath)}catch(e){setError(String(e))}finally{setSaving(false)}
   }
   function keyboard(e:React.KeyboardEvent){
     if(e.key==='Escape'&&!saving){e.preventDefault();onClose()}
@@ -38,6 +40,10 @@ export function ProviderSettings({providers,onSave,onClose,theme='system',onThem
       <label className="settings-field">Theme<select aria-label="Appearance" value={theme} onChange={e=>onTheme?.(e.target.value as ThemePreference)}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
       <p className="muted">System follows your OS. Appearance changes apply immediately and are saved separately for Stable and Development.</p>
     </section>
+    {onEditor&&<section className="settings-section"><h3>External editor</h3>
+      <label className="settings-field">Editor executable or macOS app path<input value={editorPath} onChange={event=>setEditorPath(event.target.value)} placeholder="Use the system text editor"/></label>
+      <p className="muted">Enter an absolute executable path or a macOS .app path to open files and projects in your editor. With no override, folders open in the system file manager.</p>
+    </section>}
     <section className="settings-section"><h3>Installed providers</h3>
       <p>Known ACP launchers are detected without starting them. Sign in with each provider’s CLI separately. Codex needs the codex-acp adapter; the codex command alone is not an ACP launcher.</p>
       <button type="button" disabled={detecting||saving||!onDiscover} onClick={()=>{void onDiscover?.()}}>{detecting?'Checking…':'Check again'}</button>

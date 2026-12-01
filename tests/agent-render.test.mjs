@@ -229,6 +229,16 @@ test('session usage displays the latest ACP totals and distinguishes saved repor
  assert.match(renderFourPanes(),/Session usage…/);
 });
 
+test('session usage labels only a reading older than compaction as stale',()=>{
+ const handshake={kind:'connection_started',data:{agentranceConnectionId:'connection'}};
+ const usage=used=>({kind:'session_usage',data:{used,size:100,agentranceConnectionId:'connection'}});
+ const compact={kind:'compaction',data:{compactionId:'one',status:'completed'}};
+ assert.match(renderUsage([handshake,usage(80),compact]),/Latest report predates compaction/);
+ const fresh=renderUsage([handshake,usage(80),compact,usage(25)]);
+ assert.match(fresh,/Latest ACP report for this connection/);
+ assert.match(fresh,/25 \/ 100 tokens/);
+ assert.doesNotMatch(fresh,/predates compaction/);
+});
 test('provider errors show readable messages and preserve original RPC details',()=>{
  const raw=JSON.stringify({code:-32000,data:{errorType:'UsageLimitReachedError',requestId:'example'},message:"You've reached your monthly usage limit."});
  const render=module.exports.renderProviderError;

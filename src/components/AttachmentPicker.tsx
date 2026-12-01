@@ -45,7 +45,7 @@ export function AttachmentPicker({ref,files,onFiles,onBusy}:{ref?:React.Ref<Atta
   }
  }
  useImperativeHandle(ref,()=>({addClipboardImages:images=>addFiles(images,true)}));
- return <div className="attachment-picker">
+ return <div className="attachment-picker" data-has-files={files.length>0||undefined}>
   <div className="attachment-controls">
    <button type="button" disabled={busy} aria-label="Attach files" title={busy?'Loading attachments…':'Attach images or files'} onClick={()=>input.current?.click()}>
     {busy?'…':'＋'}

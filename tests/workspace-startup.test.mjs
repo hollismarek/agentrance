@@ -266,6 +266,59 @@ test('slash suggestions follow the current provider snapshot and insert without 
  });
 });
 
+test('Compact now sends only the advertised command and shows new context when the provider reports it',async()=>{
+ await withClosingFixture(async()=>{},async fixture=>{
+  const initial=fixture.invoke;
+  const connection='next';
+  const items=[
+   {kind:'connection_started',seq:1,data:{agentranceConnectionId:connection}},
+   {kind:'slash_commands',seq:2,data:{agentranceConnectionId:connection,commands:[{name:'compact',description:'Reduce context'}]}},
+   {kind:'session_usage',seq:3,data:{agentranceConnectionId:connection,used:90,size:100}},
+  ];
+  const prompts=[],kiroRequests=[];
+  fixture.invoke=async(command,args)=>{
+   if(command==='messages')return items;
+   if(command==='resume_session')return;
+   if(command==='prompt'){prompts.push(args);return}
+   if(command==='compact_kiro'){kiroRequests.push(args);return}
+   return initial(command,args);
+  };
+  fixture.renderDesk=true;
+  await act(async()=>fixture.state.desk.resume(fixture.state.sessions[0],{id:'kiro',name:'Kiro',cwd:'/project'}));
+  const context=()=>document.querySelector('.context-reading')?.textContent;
+  const compact=()=>[...document.querySelectorAll('button')].find(button=>button.textContent==='Compact now');
+  assert.equal(context(),'Context 90%');
+  assert.ok(compact().closest('.composer-actions'));
+  await act(async()=>compact().click());
+  assert.equal(prompts.length,1);
+  assert.equal(prompts[0].text,'/compact');
+  assert.equal(compact(),undefined,'hide the command while the provider is busy');
+  assert.deepEqual(prompts[0].attachments,[]);
+  assert.equal(document.querySelector('textarea').value,'old draft');
+  const publish=(kind,data,seq)=>fixture.handlers.get('agent-event')({payload:{session:'chat',kind,data,seq}});
+  await act(async()=>publish('compaction',{compactionId:'c',status:'completed',summary:'Previous decisions'},4));
+  assert.equal(context(),'Before compaction 90%');
+  assert.match(document.querySelector('.compaction-entry').textContent,/Context compacted.*Retained summary.*Previous decisions/);
+  await act(async()=>{
+   publish('session_usage',{agentranceConnectionId:connection,used:25,size:100},5);
+   publish('done',{},6);
+  });
+  assert.equal(context(),'Context 25%');
+  assert.match(document.querySelector('.compaction-entry').textContent,/90 \/ 100 tokens → 25 \/ 100 tokens/);
+  await act(async()=>publish('slash_commands',{agentranceConnectionId:connection,commands:[]},7));
+  assert.equal(compact(),undefined);
+  await act(async()=>publish('session_usage',{agentranceConnectionId:connection,percentage:7.5},8));
+  assert.equal(context(),'Context 7.5%');
+  await act(async()=>publish('connection_started',{agentranceConnectionId:'kiro',agentCapabilities:{
+   _meta:{kiro:{extensionMethods:['_kiro/session/compact']}},
+  }},9));
+  await act(async()=>compact().click());
+  assert.deepEqual(kiroRequests,[{id:'chat'}]);
+  assert.equal(prompts.length,1);
+  assert.equal(document.querySelector('textarea').value,'old draft');
+ });
+});
+
 test('stacked divider disables at the pane minimums and resizes after the workspace grows',async()=>{
  await withClosingFixture(async()=>{},async fixture=>{
   let height=650,measure;
@@ -380,6 +433,7 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
   listen:(name,handler)=>{handlers.set(name,handler);return()=>handlers.delete(name)},
   invoke:async(command,args)=>{
    if(command==='set_pending_approval_badge'){badgeCounts.push(args.count);return}
+   if(command==='read_project_file'){assert.deepEqual(args,{project:'/first',file:'src/main.ts'});return {kind:'text',text:'first\nsecond\nthird'}}
    if(command==='resume_session'){
     publish('permission',{request:1,agentranceConnectionId:'next',params:{toolCall:{toolCallId:'read'},options:[]}},1);
     publish('connection_started',{agentranceConnectionId:'next'},2);
@@ -407,7 +461,18 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
   await click('Close');
   await click('Continue conversation');
   assert.deepEqual(badgeCounts,[0,1]);
-  await act(async()=>publish('delta','A streamed chunk',3));
+  await act(async()=>publish('delta','See `src/main.ts:2–3` and [the file](/first/src/main.ts#L2C1-L3C4).',3));
+  const refs=document.querySelectorAll('.code-reference');
+  assert.equal(refs.length,2);
+  const clickedLink=refs[0];
+  await act(async()=>{
+   clickedLink.dispatchEvent(new window.Event('pointerdown',{bubbles:true}));
+   clickedLink.focus();
+  });
+  assert.ok(clickedLink.isConnected,'pane focus must not replace the link before click');
+  await act(async()=>clickedLink.click());
+  assert.equal(document.querySelector('.project-file-line[data-selected="true"]').dataset.line,'2');
+  await click('Close');
   assert.deepEqual(badgeCounts,[0,1]);
   const workspace=document.querySelector('select[aria-label="Workspace"]');
   await act(async()=>{workspace.value='two';workspace.dispatchEvent(new window.Event('change',{bubbles:true}))});

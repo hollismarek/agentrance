@@ -3,6 +3,7 @@ import {invoke} from '@tauri-apps/api/core';
 import {absoluteProject} from '../projects';
 import {ProjectField} from './ProjectField';
 import {ProjectFileView} from './ProjectFileView';
+import {OpenEditorButtons} from './OpenEditorButtons';
 
 type Entry={name:string;directory:boolean};
 type Listing={project:string;entries:Entry[];partial:boolean};
@@ -69,6 +70,7 @@ export default function ProjectBrowserDialog({initialProject,projects,onClose}:{
      if(request)load({...request,showHidden:checked});
     }}/>Show hidden and ignored</label>
     {request&&<button type="button" onClick={()=>load({...request})}>Refresh folder</button>}
+    {listing&&!file&&<OpenEditorButtons project={listing.project}/>}
    </div>
   </form>
   {request&&<nav className="project-breadcrumbs" aria-label="Folder path">

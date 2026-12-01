@@ -37,16 +37,21 @@ type EventSink = Arc<dyn Fn(&str, Value) + Send + Sync>;
 struct ImportedTranscript {
     session_id: String,
     bytes: usize,
-    turns: Vec<(&'static str, String)>,
+    turns: Vec<(&'static str, Value)>,
 }
 impl ImportedTranscript {
     fn push(&mut self, kind: &'static str, text: &str) {
         self.bytes = self.bytes.saturating_add(text.len());
         if self.exceeds_limit() || text.is_empty() { return; }
-        if let Some((last_kind, last_text)) = self.turns.last_mut() {
+        if let Some((last_kind, Value::String(last_text))) = self.turns.last_mut() {
             if *last_kind == kind { last_text.push_str(text); return; }
         }
-        self.turns.push((kind, text.to_owned()));
+        self.turns.push((kind, json!(text)));
+    }
+
+    fn push_context(&mut self, kind: &'static str, data: Value) {
+        self.bytes = self.bytes.saturating_add(data.to_string().len());
+        if !self.exceeds_limit() { self.turns.push((kind, data)); }
     }
 
     fn exceeds_limit(&self) -> bool { self.bytes > 16 * 1024 * 1024 || self.turns.len() >= 10_000 }
@@ -74,6 +79,7 @@ fn advertised_commands(update: &Value, connection_id: &str) -> Option<Value> {
 }
 pub struct Client {
     connection_id: String,
+    kiro_compact: AtomicBool,
     commands: Arc<Mutex<CommandAdvertisements>>,
     agents: Arc<Mutex<crate::agents::State>>,
     replaying: Arc<AtomicBool>,
@@ -95,6 +101,57 @@ pub struct Client {
     diagnostics: Arc<Mutex<DiagnosticTail>>,
     stderr_task: tokio::task::AbortHandle,
 }
+fn compaction_event(update: &Value) -> Option<(&'static str, Value)> {
+    let id = update["compactionId"].as_str().filter(|id| !id.is_empty() && id.len() <= 4096)?;
+    fn text(block: &Value) -> &str {
+        block["text"].as_str().filter(|_| block["type"] == "text")
+            .unwrap_or("[Unsupported summary content]")
+    }
+    match update["sessionUpdate"].as_str()? {
+        "compaction_update" => {
+            let status = update["status"].as_str().filter(|status| !status.is_empty() && status.len() <= 128)?;
+            let mut data = json!({"compactionId":id,"status":status});
+            if let Some(summary) = update.get("summary") {
+                if summary.is_null() { data["summary"] = Value::Null; }
+                else if let Some(blocks) = summary.as_array() {
+                    let summary: String = blocks.iter().take(128).flat_map(|block| text(block).chars()).take(65_536).collect();
+                    data["summary"] = json!(summary);
+                }
+            }
+            if let Some(error) = update.get("error") {
+                if error.is_null() { data["error"] = Value::Null; }
+                else if let Some(error) = error.as_str() { data["error"] = json!(error.chars().take(4096).collect::<String>()); }
+            }
+            Some(("compaction", data))
+        }
+        "compaction_summary_chunk" => {
+            let block = update.get("content")?.as_object()?;
+            if !block.contains_key("type") { return None; }
+            Some(("compaction_chunk", json!({"compactionId":id,"text":text(&update["content"]).chars().take(65_536).collect::<String>()})))
+        }
+        _ => None,
+    }
+}
+
+fn kiro_compaction_event(update: &Value, active: &mut Option<uuid::Uuid>) -> Option<Value> {
+    let meta = &update["_meta"]["kiro"];
+    if meta["replay"] == true { return None; }
+    let (id, status) = match meta["kind"].as_str()? {
+        "summarization_started" => (*active.get_or_insert_with(uuid::Uuid::new_v4), "in_progress"),
+        "summarization_completed" => (active.take().unwrap_or_else(uuid::Uuid::new_v4), "completed"),
+        "summarization_failed" => (active.take().unwrap_or_else(uuid::Uuid::new_v4), "failed"),
+        _ => return None,
+    };
+    Some(json!({"compactionId":id.to_string(),"status":status}))
+}
+
+fn kiro_context_report(update: &Value, connection_id: &str) -> Option<Value> {
+    let meta = &update["_meta"]["kiro"];
+    if meta["kind"] != "context_usage" || meta["replay"] == true { return None; }
+    let percentage = meta["usagePercentage"].as_f64().filter(|value| (0.0..=100.0).contains(value))?;
+    Some(json!({"percentage":percentage,"agentranceConnectionId":connection_id}))
+}
+
 fn usage_report(update: &Value, connection_id: &str) -> Option<Value> {
     const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
     let used = update["used"].as_u64().filter(|n| *n <= MAX_SAFE_INTEGER)?;
@@ -171,6 +228,7 @@ impl Client {
         let client = Arc::new(Self {
             commands: commands.clone(),
             connection_id: connection_id.clone(),
+            kiro_compact: AtomicBool::new(false),
             prompt_caps:Mutex::new(Value::Null),
             agents: agents.clone(),
             replaying: replaying.clone(),
@@ -193,6 +251,7 @@ impl Client {
         });
         tokio::spawn(async move {
             let mut lines = BufReader::new(out).lines();
+            let mut kiro_compaction = None;
             while let Ok(Some(line)) = lines.next_line().await {
                 let Ok(v) = serde_json::from_str::<Value>(&line) else {
                     continue;
@@ -259,6 +318,10 @@ impl Client {
                             };
                             emit(kind, snapshot);
                         }
+                        let compaction = match u["sessionUpdate"].as_str() {
+                            Some("compaction_update" | "compaction_summary_chunk") => compaction_event(u),
+                            _ => None,
+                        };
                         if let Ok(mut history) = imported.lock() {
                             if let Some(history) = history.as_mut() {
                                 let kind = match u["sessionUpdate"].as_str() {
@@ -268,11 +331,20 @@ impl Client {
                                 };
                                 if let (Some(kind), Some(text)) = (kind, u["content"]["text"].as_str()) {
                                     history.push(kind, text);
+                                } else if let Some((kind, data)) = compaction {
+                                    history.push_context(kind, data);
                                 }
                                 continue;
                             }
                         }
                         if replaying.load(Ordering::SeqCst) {
+                            continue;
+                        }
+                        if let Some((kind, data)) = compaction {
+                            let remote = remote_session.lock().await;
+                            if !remote.is_empty() && v["params"]["sessionId"].as_str() == Some(remote.as_str()) {
+                                emit(kind, data);
+                            }
                             continue;
                         }
                         match u["sessionUpdate"].as_str() {
@@ -282,14 +354,23 @@ impl Client {
                                 }
                             }
                             Some("tool_call") | Some("tool_call_update") => emit("tool", u.clone()),
-                            Some("usage_update") => {
+                            Some("usage_update" | "session_info_update") => {
                                 let matches_session = {
                                     let remote = remote_session.lock().await;
                                     !remote.is_empty() && v["params"]["sessionId"].as_str() == Some(remote.as_str())
                                 };
                                 if matches_session {
-                                    if let Some(report) = usage_report(u, &connection_id) {
+                                    let report = if u["sessionUpdate"] == "usage_update" {
+                                        usage_report(u, &connection_id)
+                                    } else {
+                                        kiro_context_report(u, &connection_id)
+                                    };
+                                    if let Some(report) = report {
                                         emit("session_usage", report);
+                                    } else if u["sessionUpdate"] == "session_info_update" {
+                                        if let Some(data) = kiro_compaction_event(u, &mut kiro_compaction) {
+                                            emit("compaction", data);
+                                        }
                                     }
                                 }
                             }
@@ -377,6 +458,33 @@ impl Client {
         });
         Ok(client)
     }
+    pub async fn initialize(&self) -> Result<Value, String> {
+        let init = self.request("initialize", json!({
+            "protocolVersion":1,
+            "clientCapabilities":{"session":{"compaction":{}}},
+            "clientInfo":{"name":"agent-desk","version":"0.1.0"}
+        })).await?;
+        let supported = init["agentCapabilities"]["_meta"]["kiro"]["extensionMethods"]
+            .as_array().is_some_and(|methods| methods.iter().any(|method| method.as_str() == Some("_kiro/session/compact")));
+        self.kiro_compact.store(supported, Ordering::SeqCst);
+        Ok(init)
+    }
+
+    pub async fn compact_kiro(&self) -> Result<(), String> {
+        if !self.kiro_compact.load(Ordering::SeqCst) {
+            return Err("This connection does not advertise Kiro context compaction".into());
+        }
+        let _turn = self.turn.try_lock().map_err(|_| "A response is already running")?;
+        if !self.permissions.lock().await.is_empty() {
+            return Err("Resolve pending approvals before compacting context".into());
+        }
+        let remote = self.remote.lock().await.clone();
+        if remote.is_empty() { return Err("Provider session is unavailable".into()); }
+        let response = self.request("_kiro/session/compact", json!({"sessionId":remote})).await?;
+        if response["success"] == false { return Err("Kiro declined to compact this session".into()); }
+        Ok(())
+    }
+
     pub fn recorded_handshake(&self, mut handshake: Value) -> Value {
         handshake["agentranceConnectionId"] = json!(self.connection_id);
         handshake
@@ -410,7 +518,7 @@ impl Client {
         *self.remote.lock().await = remote.to_string();
         Ok(())
     }
-    pub async fn import_session(&self, remote: &str, cwd: &str) -> Result<Vec<(&'static str, String)>, String> {
+    pub async fn import_session(&self, remote: &str, cwd: &str) -> Result<Vec<(&'static str, Value)>, String> {
         *self.imported.lock().map_err(|e| e.to_string())? = Some(ImportedTranscript{session_id:remote.to_owned(),..ImportedTranscript::default()});
         let result = self.request("session/load", json!({"sessionId":remote,"cwd":cwd,"mcpServers":[]})).await;
         let history = self.imported.lock().map_err(|e| e.to_string())?.take()
@@ -629,6 +737,60 @@ mod tests {
         }
         panic!("Install Python 3 or set AGENTRANCE_TEST_PYTHON to its absolute executable path");
     }
+    #[tokio::test]
+    async fn kiro_compaction_requires_advertisement_and_sends_the_session_id() {
+        let script = r#"
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    if request["method"] == "initialize":
+        result = {"agentCapabilities":{"_meta":{"kiro":{"extensionMethods":["_kiro/session/compact"]}}}}
+    else:
+        assert request["method"] == "_kiro/session/compact"
+        assert request["params"] == {"sessionId":"chosen"}
+        def status(session, kind, replay=False):
+            print(json.dumps({"method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"session_info_update","_meta":{"kiro":{"kind":kind,"replay":replay}}}}}))
+        status("unrelated", "summarization_completed")
+        status("chosen", "summarization_completed", True)
+        status("chosen", "summarization_started")
+        status("chosen", "summarization_completed")
+        result = {"success":True}
+    print(json.dumps({"id":request["id"],"result":result}))
+"#;
+        let provider = Provider {
+            id: "test".into(), name: "Test".into(), executable: test_python(),
+            args: vec!["-u".into(), "-c".into(), script.into()], env: HashMap::new(),
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+        };
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let sink = captured.clone();
+        let client = Client::start_transport(&provider, Arc::new(move |kind, data| {
+            if kind == "compaction" { sink.lock().unwrap().push(data); }
+        })).await.unwrap();
+        *client.remote.lock().await = "chosen".into();
+        assert!(client.compact_kiro().await.is_err());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            client.initialize().await.unwrap();
+            client.compact_kiro().await.unwrap();
+        }).await.unwrap();
+        let events = captured.lock().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["status"], "in_progress");
+        assert_eq!(events[1]["status"], "completed");
+        assert_eq!(events[0]["compactionId"], events[1]["compactionId"]);
+    }
+
+    #[test]
+    fn kiro_context_reports_preserve_percentage_without_token_counts() {
+        let mut report = json!({"_meta":{"kiro":{"kind":"context_usage","usagePercentage":7.5}}});
+        assert_eq!(kiro_context_report(&report, "live"), Some(json!({"percentage":7.5,"agentranceConnectionId":"live"})));
+        report["_meta"]["kiro"]["replay"] = json!(true);
+        assert!(kiro_context_report(&report, "live").is_none());
+        report["_meta"]["kiro"]["replay"] = json!(false);
+        report["_meta"]["kiro"]["usagePercentage"] = json!("7.5");
+        assert!(kiro_context_report(&report, "live").is_none());
+    }
+
     #[test]
     fn diagnostics_are_bounded_even_without_newlines() {
         let mut tail=DiagnosticTail::default();
@@ -789,10 +951,13 @@ cwd=sys.argv[1]
 def send(value): print(json.dumps(value),flush=True)
 def update(session,kind,text):
  send({"method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":kind,"content":{"type":"text","text":text}}}})
+def compact(session,status):
+ send({"method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"compaction_update","compactionId":"summary","status":status,"summary":[{"type":"text","text":"Retained notes"}]}}})
 for line in sys.stdin:
  m=json.loads(line)
  params=m.get("params",{})
  if m["method"]=="initialize":
+  assert params["clientCapabilities"]["session"]["compaction"] == {}
   result={"protocolVersion":1,"agentCapabilities":{"loadSession":True,"sessionCapabilities":{"list":{}}}}
  elif m["method"]=="session/list":
   assert params["cwd"]==cwd and params["cursor"]=="page-two"
@@ -803,6 +968,8 @@ for line in sys.stdin:
   update("chosen","user_message_chunk","Old ")
   update("chosen","user_message_chunk","question")
   update("chosen","tool_call","old tool metadata")
+  compact("unrelated","completed")
+  compact("chosen","completed")
   update("chosen","agent_message_chunk","Old answer")
   send({"jsonrpc":"2.0","id":"old-permission","method":"session/request_permission","params":{"sessionId":"chosen"}})
   reply=json.loads(sys.stdin.readline())
@@ -810,6 +977,8 @@ for line in sys.stdin:
   result={}
  elif m["method"]=="session/prompt":
   assert params["sessionId"]=="chosen"
+  compact("unrelated","completed")
+  compact("chosen","in_progress")
   update("chosen","agent_message_chunk","Continued")
   result={}
  else: raise AssertionError(m["method"])
@@ -831,10 +1000,10 @@ for line in sys.stdin:
         assert_eq!(page["sessions"][0]["sessionId"], "chosen");
         assert_eq!(page["nextCursor"], "page-three");
         let transcript = client.import_session("chosen", &cwd).await.unwrap();
-        assert_eq!(transcript, vec![("user", "Old question".into()), ("delta", "Old answer".into())]);
+        assert_eq!(transcript, vec![("user", json!("Old question")), ("compaction", json!({"compactionId":"summary","status":"completed","summary":"Retained notes"})), ("delta", json!("Old answer"))]);
         assert!(events.lock().unwrap().is_empty());
         client.request("session/prompt", json!({"sessionId":"chosen"})).await.unwrap();
-        assert_eq!(*events.lock().unwrap(), vec![("delta".into(), json!("Continued"))]);
+        assert_eq!(*events.lock().unwrap(), vec![("compaction".into(), json!({"compactionId":"summary","status":"in_progress","summary":"Retained notes"})), ("delta".into(), json!("Continued"))]);
     }
     #[tokio::test]
     async fn reconnects_exact_sessions_without_duplicate_replay_or_cross_talk() {

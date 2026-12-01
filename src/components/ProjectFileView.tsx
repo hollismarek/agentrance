@@ -3,6 +3,7 @@ import {invoke} from '@tauri-apps/api/core';
 import type {SourceToken} from '../sourceHighlight';
 import {FindBar,findPattern,useFind} from './FindBar';
 import {AnswerMarkdown} from './AnswerMarkdown';
+import {OpenEditorButtons} from './OpenEditorButtons';
 
 type ProjectFile={kind:'text';text:string}|{kind:'image';src:string};
 
@@ -95,6 +96,7 @@ export function ProjectFileView({project,location,onBack,headingId='git-diff-tit
  }}>
   <div className="git-diff-heading"><h2 id={headingId}>Working file</h2>
    <div className="project-file-actions">
+    <OpenEditorButtons project={project} file={location.path}/>
     {markdown&&text&&<button type="button" onClick={()=>{setPreview(value=>!value);setFinding(false)}}>{preview?'Show source':'Preview Markdown'}</button>}
     {text&&<button ref={findButton} type="button" aria-expanded={finding} onClick={()=>{setPreview(false);setFinding(value=>!value)}}>Find in file</button>}
     <button type="button" aria-expanded={expanded} onClick={()=>setExpanded(value=>!value)}>{expanded?'Exit full screen':'Full screen'}</button>
@@ -102,6 +104,7 @@ export function ProjectFileView({project,location,onBack,headingId='git-diff-tit
    </div></div>
   <p className="project-file-path" title={project}>{location.path}</p>
   {finding&&<FindBar label="Find in file" find={find} inputRef={findInput} onClose={()=>{setFinding(false);findButton.current?.focus()}}/>}
+  {lines&&line>lines.length&&<p role="status">Line {line} is outside this version of the file.</p>}
   {lines&&!preview&&<form className="git-diff-controls" onSubmit={event=>{event.preventDefault();if(validLine){if(requestedLine===line)target.current?.scrollIntoView?.({block:'center'});else setLine(requestedLine)}}}>
    <label>Go to line <input type="number" min={1} max={lines.length} value={jump} onChange={event=>setJump(event.target.value)}/></label>
    <button type="submit" disabled={!validLine}>Go</button>

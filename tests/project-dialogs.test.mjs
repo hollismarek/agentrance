@@ -11,7 +11,7 @@ const old=keys.map(key=>Object.getOwnPropertyDescriptor(globalThis,key));
 Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true,ResizeObserver:class{observe(){}disconnect(){}}});
 const {createRoot}=await import('react-dom/client');
 test.after(()=>{dom.window.close();keys.forEach((key,i)=>{if(old[i])Object.defineProperty(globalThis,key,old[i]);else delete globalThis[key]})});
-const out=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`export {ProviderSessionsDialog} from './src/components/ProviderSessionsDialog';export {BackupDialog} from './src/components/BackupDialog';export {NewSessionDialog} from './src/components/NewSessionDialog';export {CompareDialog} from './src/components/CompareDialog';export {WorkspaceDialog} from './src/components/WorkspaceDialog';export {highlightSource} from './src/sourceHighlight';export {default as ConversationSearchDialog} from './src/components/ConversationSearchDialog';export {SessionPane} from './src/components/SessionPane';export {default as ProjectBrowserDialog} from './src/components/ProjectBrowserDialog';export {default as GitDiffDialog} from './src/components/GitDiffDialog';`},bundle:true,platform:'node',format:'cjs',external:['react'],write:false,plugins:[{name:'fake-tauri',setup(build){
+const out=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`export {ProviderSessionsDialog} from './src/components/ProviderSessionsDialog';export {BackupDialog} from './src/components/BackupDialog';export {NewSessionDialog} from './src/components/NewSessionDialog';export {CompareDialog} from './src/components/CompareDialog';export {WorkspaceDialog} from './src/components/WorkspaceDialog';export {highlightSource} from './src/sourceHighlight';export {default as ConversationSearchDialog} from './src/components/ConversationSearchDialog';export {SessionPane} from './src/components/SessionPane';export {default as ReferencedFileDialog} from './src/components/ReferencedFileDialog';export {EditorPreference} from './src/useEditorPreference';export {default as ProjectBrowserDialog} from './src/components/ProjectBrowserDialog';export {default as GitDiffDialog} from './src/components/GitDiffDialog';`},bundle:true,platform:'node',format:'cjs',external:['react'],write:false,plugins:[{name:'fake-tauri',setup(build){
  build.onResolve({filter:/^@tauri-apps\//},args=>({path:args.path,namespace:'fake-tauri'}));
  build.onLoad({filter:/.*/,namespace:'fake-tauri'},()=>({contents:`export const invoke=(...args)=>globalThis.__projectTest.invoke(...args);export const open=(...args)=>globalThis.__projectTest.open(...args);export const save=(...args)=>globalThis.__projectTest.save(...args);`}));
 }}]});
@@ -546,5 +546,73 @@ test('finding within a conversation navigates matching turns case-insensitively'
   button.focus();
   await act(async()=>button.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'f',metaKey:true,bubbles:true,cancelable:true})));
   assert.equal(document.activeElement,document.querySelector('input[type=search]'));
+ }finally{await act(async()=>root.unmount())}
+});
+
+
+test('reply references open a line in the read-only viewer and fenced code copies literally',async()=>{
+ const root=createRoot(document.getElementById('root'));
+ const calls=[];
+ globalThis.__projectTest.invoke=async(command,args)=>{
+  calls.push([command,args]);
+  if(command==='read_project_file')return {kind:'text',text:'one\ntwo\nthree'};
+ };
+ const {SessionPane,ReferencedFileDialog,EditorPreference}=module.exports;
+ const project='/home/dev/My Project';
+ const snippet="const reference = 'src/main.ts:2';";
+ const answer=[
+  '[`src/main.ts:2`](</home/dev/My Project/src/main.ts:2>)',
+  '`src/main.ts:3:1` and src/main.ts#L1.',
+  'See /home/dev/My Project/src/main.ts:2 and README.md:10-12.',
+  'Ignore /home/dev/Other Project/src/main.ts:42, then see [range](README.md:12-15).',
+  'Run /compact then inspect src/main.ts:2.',
+  'The /tmp folder is unrelated. See src/main.ts:3.',
+  'From /home/dev inspect src/main.ts:2.',
+  'See /My Project/src/main.ts:42.',
+  '[Outside](</different/src/main.ts:2>) and [Web](https://example.com/a.ts#L1).',
+  '```ts\n'+snippet+'\n```',
+ ].join('\n\n');
+ function Harness(){
+  const [location,setLocation]=React.useState(null);
+  return React.createElement(EditorPreference.Provider,{value:'/apps/editor'},
+   React.createElement(SessionPane,{
+    session:{id:'chat',provider:'Test',cwd:project,busy:false,live:true,items:[{kind:'delta',data:answer}]},
+    onOpenFile:setLocation,onHelp(){},onAgent(){},onModel(){},onPermission:async()=>{},onCancel(){},onResume(){},resumeAvailable:false,
+   }),
+   location&&React.createElement(ReferencedFileDialog,{project,location,onClose:()=>setLocation(null)}),
+  );
+ }
+ const clickButton=label=>act(async()=>[...document.querySelectorAll('button')].find(button=>button.textContent===label).click());
+ try{
+  await act(async()=>root.render(React.createElement(Harness)));
+  const links=[...document.querySelectorAll('a.code-reference')];
+  assert.equal(links.length,9);
+  assert.equal(links[0].title,'Open src/main.ts at line 2');
+  assert.equal(links[1].title,'Open src/main.ts at line 3');
+  assert.equal(links[2].title,'Open src/main.ts at line 1');
+  assert.equal(links[3].textContent,`${project}/src/main.ts:2`);
+  assert.equal(links[4].title,'Open README.md at line 10');
+  assert.equal(links[5].title,'Open README.md at line 12');
+  assert.equal(links[6].title,'Open src/main.ts at line 2');
+  assert.equal(links[7].title,'Open src/main.ts at line 3');
+  assert.equal(links[8].title,'Open src/main.ts at line 2');
+  assert.equal(document.querySelector('a a'),null);
+  await clickButton('Copy code');
+  await clickButton('Find');
+  const find=document.querySelector('input[type=search]');
+  find.focus();
+  await act(async()=>links[0].click());
+  assert.equal(document.activeElement.textContent,'Close');
+  assert.equal(document.querySelector('[data-selected=true][data-line]').dataset.line,'2');
+  await clickButton('Open file in editor');
+  await clickButton('Open project in editor');
+  await clickButton('Close');
+  assert.equal(document.activeElement,find);
+  assert.deepEqual(calls,[
+   ['copy_text',{text:snippet}],
+   ['read_project_file',{project,file:'src/main.ts'}],
+   ['open_project_in_editor',{project,file:'src/main.ts',editor:'/apps/editor'}],
+   ['open_project_in_editor',{project,file:null,editor:'/apps/editor'}],
+  ]);
  }finally{await act(async()=>root.unmount())}
 });

@@ -5,16 +5,7 @@ use tokio::sync::Mutex as AsyncMutex;
 static IMPORT_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 
 async fn initialize(client: &acp::Client) -> Result<Value, String> {
-    let init = client
-        .request(
-            "initialize",
-            json!({
-                "protocolVersion":1,
-                "clientCapabilities":{},
-                "clientInfo":{"name":"agent-desk","version":"0.1.0"}
-            }),
-        )
-        .await?;
+    let init = client.initialize().await?;
     if init["protocolVersion"] != 1 {
         return Err("Provider did not negotiate ACP v1".into());
     }
@@ -183,8 +174,8 @@ pub async fn open_provider_session(
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as i64;
-        for (kind, text) in transcript {
-            storage::append(&transaction, &id, kind, &json!(text), at)
+        for (kind, data) in transcript {
+            storage::append(&transaction, &id, kind, &data, at)
                 .map_err(|e| e.to_string())?;
         }
         storage::append(&transaction, &id, "connection_started", &client.recorded_handshake(init), at)

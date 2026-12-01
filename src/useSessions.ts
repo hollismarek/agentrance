@@ -128,6 +128,17 @@ export function useSessions(onError: (message:string|string[]) => void) {
       }
     }));
   }
+  async function compactKiro(id:string) {
+    if(switching.current.has(id))return;
+    switching.current.add(id);
+    setSessions(all=>all.map(s=>s.id===id?{...s,compacting:true}:s));
+    try{await invoke('compact_kiro',{id})}
+    catch(error){onError(String(error))}
+    finally{
+      switching.current.delete(id);
+      setSessions(all=>all.map(s=>s.id===id?{...s,compacting:false}:s));
+    }
+  }
   async function compare(providers:Provider[],question:string,attachments:Attachment[],onOpened:(ids:string[])=>void) {
     if((!question.trim()&&!attachments.length) || !providers.length) return;
     setStarting(true);
@@ -224,5 +235,5 @@ export function useSessions(onError: (message:string|string[]) => void) {
     finally{switching.current.delete(id);setSessions(a=>a.map(s=>s.id===id?{...s,changingModel:false}:s))}
   }
   async function cancel(id:string) {try{await invoke('cancel',{id})}catch(e){onError(String(e))}}
-  return {sessions,past,starting,start,send,compare,compareExisting,open,openProviderSession,restore,close,cancel,resume,rename,remove,setAgent,setModel};
+  return {sessions,past,starting,start,send,compactKiro,compare,compareExisting,open,openProviderSession,restore,close,cancel,resume,rename,remove,setAgent,setModel};
 }

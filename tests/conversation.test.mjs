@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {conversationTurns,questionAndAnswer} from '../src/conversation.ts';
+import {build} from 'esbuild';
+const result=await build({entryPoints:['src/conversation.ts'],bundle:true,format:'esm',platform:'node',write:false});
+const {conversationTurns,questionAndAnswer}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
 const e=(kind,data,seq)=>({kind,data,seq});
 test('copyable Q&A preserves streamed Markdown/code and excludes tool activity',()=>{
  const answer='Review:\n\n```rust\nfn main() {}\n```\n';
@@ -35,4 +37,29 @@ test('a saved cancellation marks only the interrupted turn',()=>{
  assert.equal(interrupted.complete,true);
  assert.equal(interrupted.stopReason,'cancelled');
  assert.equal(completed.stopReason,'end_turn');
+});
+
+
+test('compaction updates stay at the first event, replace summary chunks and attach fresh usage',()=>{
+ const [turn]=conversationTurns([
+  e('session_usage',{used:90,size:100},1),e('user','Question',2),e('delta','Before',3),
+  e('compaction',{compactionId:'one',status:'in_progress'},4),e('delta','After',5),
+  e('compaction_chunk',{compactionId:'one',text:'Draft'},6),
+  e('compaction',{compactionId:'one',status:'completed',summary:'Retained'},7),
+  e('session_usage',{used:30,size:100},8),e('done',null,9),
+ ]);
+ assert.equal(turn.answer,'BeforeAfter');
+ assert.deepEqual(turn.compactions,[{
+  id:'one',offset:6,status:'completed',summary:'Retained',before:{used:90,size:100},after:{used:30,size:100},
+ }]);
+});
+
+test('usage from a later prompt is not attributed to an earlier compaction',()=>{
+ const [turn]=conversationTurns([
+  e('session_usage',{percentage:80},1),e('user','Original',2),
+  e('compaction',{compactionId:'one',status:'completed'},3),e('done',null,4),
+  e('user','Later prompt',5),e('session_usage',{percentage:30},6),
+ ]);
+ assert.deepEqual(turn.compactions[0].before,{fraction:0.8});
+ assert.equal(turn.compactions[0].after,undefined);
 });

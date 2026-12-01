@@ -35,3 +35,22 @@ test('the prompt requests native spelling suggestions without autocorrection',()
  assert.equal(prompt.autoCorrect,'off');
  assert.equal(prompt.value,'speling');
 });
+
+test('Page Up and Page Down scroll only the prompt, including at its boundaries',()=>{
+ const events=[],prompt=editor('draft with multiple lines',events);
+ const currentTarget={scrollTop:0,clientHeight:80,scrollHeight:200};
+ function page(keyName,expected){
+  const event=key({key:keyName,currentTarget});
+  prompt.onKeyDown(event);
+  assert.equal(event.prevented,true);
+  assert.equal(currentTarget.scrollTop,expected);
+ }
+ page('PageDown',80);
+ page('PageDown',120);
+ page('PageDown',120);
+ page('PageUp',40);
+ page('PageUp',0);
+ currentTarget.scrollHeight=80;
+ page('PageDown',0);
+ assert.deepEqual(events,[]);
+});

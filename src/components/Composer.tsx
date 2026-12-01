@@ -58,6 +58,14 @@ export function Composer({text,onText,onSend,canSend,label='Message',sendLabel='
       } : undefined}
       onKeyDown={e=>{
         if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;
+        if((e.key==='PageDown'||e.key==='PageUp')&&!e.shiftKey&&!e.metaKey&&!e.ctrlKey&&!e.altKey){
+          // WebKit can page the surrounding workspace from a focused textarea.
+          e.preventDefault();
+          const prompt=e.currentTarget;
+          const offset=prompt.scrollTop+(e.key==='PageDown'?1:-1)*prompt.clientHeight;
+          prompt.scrollTop=Math.max(0,Math.min(offset,prompt.scrollHeight-prompt.clientHeight));
+          return;
+        }
         if(showCommands){
           if(e.key==='Escape'){e.preventDefault();e.stopPropagation();setDismissed(text);return}
           if(e.key==='ArrowDown'||e.key==='ArrowUp'){

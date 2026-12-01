@@ -28,6 +28,12 @@ implemented.
   after the provider stops the active turn.
 - Type `/` in a live conversation to browse commands advertised by its ACP provider.
   Pick a command to fill the prompt, then add any arguments and send it.
+- Reply references such as `src/main.tsx:42` open the read-only project viewer at
+  that line. Code blocks have a **Copy code** button. The viewer can open a file
+  in the system text editor or a file or project in the editor set under **Settings**.
+- A context meter shows provider-reported token usage. The transcript records
+  provider compaction and any retained summary. Live sessions that advertise
+  `/compact` or Kiro V3’s compaction extension offer **Compact now** beside the meter when idle.
 - Desktop alerts for completed responses and new approvals while Agentrance is
   in the background. The dock or taskbar counts pending approvals across open
   workspaces where the desktop supports icon badges.
