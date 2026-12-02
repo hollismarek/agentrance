@@ -2,6 +2,7 @@ import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {FindBar,useFind} from './FindBar';
 import {ProviderError} from './ProviderError';
 import {useTranscriptScroll,type TranscriptPositions} from '../useTranscriptScroll';
+import {McpServers} from './McpServers';
 import {PendingApprovals} from './PendingApprovals';
 import {sessionApprovals} from '../approvalState';
 import {ActivityPanel} from '../ActivityPanel';
@@ -17,7 +18,8 @@ import {chatTitle} from '../history';
 import {ErrorBoundary} from './ErrorBoundary';
 export type ConversationFindRequest={sessionId:string;query:string;turn:number};
 
-export function SessionPane({session:s, onPermission, onCancel, onResume, resumeAvailable, onAgent, onModel, onHelp, onConnectionDetails, onUsage, onOpenFile, findRequest, onFindHandled, children,scrollPositions}: {
+export function SessionPane({session:s, onPermission, onCancel, onResume, resumeAvailable, onAgent, onModel, onHelp, onConnectionDetails, onUsage, onOpenFile, onLoadTool, findRequest, onFindHandled, children,scrollPositions}: {
+  onLoadTool?:(identifier:string)=>void;
   onOpenFile?:(location:ProjectFileLocation,project:string)=>void;
   scrollPositions?:TranscriptPositions;
   findRequest?:ConversationFindRequest; onFindHandled?:()=>void;
@@ -26,6 +28,7 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
   const {selection,model}=useMemo(()=>({selection:agentSelection(s.items),model:modelSelection(s.items)}),[s.items]);
   const activeAgent=agentName(selection),activeModel=agentName(model);
   const turns=useMemo(()=>conversationTurns(s.items,s.busy),[s.items,s.busy]);
+  const [mcpOpen,setMcpOpen]=useState(false);
   const [finding,setFinding]=useState(false);
   const findInput=useRef<HTMLInputElement>(null);
   const findButton=useRef<HTMLButtonElement>(null);
@@ -60,6 +63,10 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
       <details className="session-details">
         <summary title="Show project, agent and model details" aria-label="Conversation details">Details</summary>
         <div className="session-details-body">
+          <button type="button" className="connection-details-button" aria-expanded={mcpOpen}
+            onClick={()=>setMcpOpen(value=>!value)}>MCP servers</button>
+          {mcpOpen&&(s.live&&!s.resuming?<McpServers key={s.id} id={s.id} onLoadTool={onLoadTool}/>:
+            <p className="muted mcp-server-status">{s.resuming?'Reconnecting to the provider…':'Continue the conversation to see live MCP status.'}</p>)}
           <div className="session-project">Project: {s.cwd}</div>
           {activeAgent&&<div>Agent: {activeAgent}</div>}
           {activeModel&&<div>Model: {activeModel}</div>}

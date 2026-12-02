@@ -5,6 +5,7 @@ import type {Root,RootContent} from 'hast';
 import {bareCodeReferences,codeReference} from '../codeReferences';
 import type {ProjectFileLocation} from './ProjectFileView';
 import {CopyButton} from './CopyButton';
+import {ExternalLink} from './ExternalLink';
 
 function markLinkedCode(){
  return (tree:Root)=>{
@@ -51,7 +52,8 @@ export const AnswerMarkdown = memo(function AnswerMarkdown({text,project,onOpenF
    });
   }
   return {
-      a: ({children, href}) => (href&&link(href,children)) || <span title={href || undefined}>{children}</span>,
+      a: ({children, href}) => (href&&link(href,children)) ||
+       (href&&/^https?:\/\//i.test(href)?<ExternalLink href={href}>{children}</ExternalLink>:<span title={href || undefined}>{children}</span>),
       img: ({alt}) => alt ? <span>{alt}</span> : null,
       code: ({children,className,node}) => <code className={className}>{!node?.properties.dataInsideLink&&typeof children==='string'?link(children,children)??children:children}</code>,
       pre: ({children,node}) => {

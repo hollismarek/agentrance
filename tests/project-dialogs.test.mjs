@@ -13,7 +13,7 @@ const {createRoot}=await import('react-dom/client');
 test.after(()=>{dom.window.close();keys.forEach((key,i)=>{if(old[i])Object.defineProperty(globalThis,key,old[i]);else delete globalThis[key]})});
 const out=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`export {ProviderSessionsDialog} from './src/components/ProviderSessionsDialog';export {BackupDialog} from './src/components/BackupDialog';export {NewSessionDialog} from './src/components/NewSessionDialog';export {CompareDialog} from './src/components/CompareDialog';export {WorkspaceDialog} from './src/components/WorkspaceDialog';export {highlightSource} from './src/sourceHighlight';export {default as ConversationSearchDialog} from './src/components/ConversationSearchDialog';export {SessionPane} from './src/components/SessionPane';export {default as ReferencedFileDialog} from './src/components/ReferencedFileDialog';export {EditorPreference} from './src/useEditorPreference';export {default as ProjectBrowserDialog} from './src/components/ProjectBrowserDialog';export {default as GitDiffDialog} from './src/components/GitDiffDialog';`},bundle:true,platform:'node',format:'cjs',external:['react'],write:false,plugins:[{name:'fake-tauri',setup(build){
  build.onResolve({filter:/^@tauri-apps\//},args=>({path:args.path,namespace:'fake-tauri'}));
- build.onLoad({filter:/.*/,namespace:'fake-tauri'},()=>({contents:`export const invoke=(...args)=>globalThis.__projectTest.invoke(...args);export const open=(...args)=>globalThis.__projectTest.open(...args);export const save=(...args)=>globalThis.__projectTest.save(...args);`}));
+ build.onLoad({filter:/.*/,namespace:'fake-tauri'},()=>({contents:`export const invoke=(...args)=>globalThis.__projectTest.invoke(...args);export const listen=async()=>()=>{};export const open=(...args)=>globalThis.__projectTest.open(...args);export const save=(...args)=>globalThis.__projectTest.save(...args);`}));
 }}]});
 const module={exports:{}};
 new Function('require','module','exports',out.outputFiles[0].text)(createRequire(import.meta.url),module,module.exports);
@@ -569,7 +569,7 @@ test('reply references open a line in the read-only viewer and fenced code copie
   'The /tmp folder is unrelated. See src/main.ts:3.',
   'From /home/dev inspect src/main.ts:2.',
   'See /My Project/src/main.ts:42.',
-  '[Outside](</different/src/main.ts:2>) and [Web](https://example.com/a.ts#L1).',
+  '[Outside](</different/src/main.ts:2>), [Web](https://example.com/a.ts#L1), and [Unsafe](javascript:alert%281%29).',
   '```ts\n'+snippet+'\n```',
  ].join('\n\n');
  function Harness(){
@@ -597,6 +597,9 @@ test('reply references open a line in the read-only viewer and fenced code copie
   assert.equal(links[7].title,'Open src/main.ts at line 3');
   assert.equal(links[8].title,'Open src/main.ts at line 2');
   assert.equal(document.querySelector('a a'),null);
+  assert.deepEqual([...document.querySelectorAll('button[role="link"]')].map(button=>button.textContent),['Web']);
+  assert.equal(calls.length,0);
+  await clickButton('Web');
   await clickButton('Copy code');
   await clickButton('Find');
   const find=document.querySelector('input[type=search]');
@@ -609,6 +612,7 @@ test('reply references open a line in the read-only viewer and fenced code copie
   await clickButton('Close');
   assert.equal(document.activeElement,find);
   assert.deepEqual(calls,[
+   ['open_web_link',{url:'https://example.com/a.ts#L1'}],
    ['copy_text',{text:snippet}],
    ['read_project_file',{project,file:'src/main.ts'}],
    ['open_project_in_editor',{project,file:'src/main.ts',editor:'/apps/editor'}],

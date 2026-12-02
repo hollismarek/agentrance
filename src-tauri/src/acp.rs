@@ -77,10 +77,49 @@ fn advertised_commands(update: &Value, connection_id: &str) -> Option<Value> {
     }).take(256).collect();
     Some(json!({"commands":commands,"agentranceConnectionId":connection_id}))
 }
+fn mcp_identifier(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 256
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn mcp_status(params: &Value) -> Option<Value> {
+    let servers: Vec<_> = params["servers"].as_array()?.iter().take(128).filter_map(|server| {
+        let name = server["name"].as_str().filter(|name| !name.is_empty() && name.len() <= 256)?;
+        let status = match server["status"].as_str() {
+            Some("connecting") => "connecting",
+            Some("connected") => "connected",
+            Some("disabled") => "disabled",
+            Some("failed") if server["failedAuthorization"] == true => "authorization_required",
+            Some("failed") => "failed",
+            _ => "unknown",
+        };
+        let tools = server["tools"].as_array();
+        let tool_count = tools.map(Vec::len);
+        let mut tool_names = Vec::new();
+        if status == "connected" && mcp_identifier(name) {
+            for tool in tools.into_iter().flatten() {
+                if let Some(tool_name) = tool.as_str().or_else(|| tool["name"].as_str())
+                    .filter(|name| mcp_identifier(name))
+                {
+                    if !tool_names.contains(&tool_name) {
+                        tool_names.push(tool_name);
+                        if tool_names.len() == 512 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Some(json!({"name":name,"status":status,"toolCount":tool_count,"toolNames":tool_names}))
+    }).collect();
+    Some(json!(servers))
+}
+
 pub struct Client {
     connection_id: String,
     kiro_compact: AtomicBool,
     commands: Arc<Mutex<CommandAdvertisements>>,
+    mcp_status: Arc<Mutex<HashMap<String, Value>>>,
     agents: Arc<Mutex<crate::agents::State>>,
     replaying: Arc<AtomicBool>,
     live_selections: Arc<AtomicBool>,
@@ -225,7 +264,9 @@ impl Client {
         let connection_id = uuid::Uuid::new_v4().to_string();
         let remote_session = Arc::new(AsyncMutex::new(String::new()));
         let commands = Arc::new(Mutex::new(CommandAdvertisements::default()));
+        let mcp_snapshots = Arc::new(Mutex::new(HashMap::new()));
         let client = Arc::new(Self {
+            mcp_status: mcp_snapshots.clone(),
             commands: commands.clone(),
             connection_id: connection_id.clone(),
             kiro_compact: AtomicBool::new(false),
@@ -260,7 +301,22 @@ impl Client {
                     continue;
                 }
                 if let Some(method) = v["method"].as_str() {
-                    if method == "session/update" {
+                    if method == "_kiro/mcp/status" && v.get("id").is_none() {
+                        let params = &v["params"];
+                        let remote = remote_session.lock().await;
+                        if let Some(session) = params["sessionId"].as_str().filter(|id| id.len() <= 4096) {
+                            if !remote.is_empty() && *remote != session { continue; }
+                            if let (Some(report), Ok(mut snapshots)) = (mcp_status(params), mcp_snapshots.lock()) {
+                                if snapshots.get(session) != Some(&report)
+                                    && (snapshots.len() < 16 || snapshots.contains_key(session) || *remote == session)
+                                {
+                                    if *remote == session { snapshots.clear(); }
+                                    snapshots.insert(session.to_owned(), report);
+                                    if !remote.is_empty() { emit("mcp_status", Value::Null); }
+                                }
+                            }
+                        }
+                    } else if method == "session/update" {
                         let u = &v["params"]["update"];
                         if imported.lock().is_ok_and(|replay| replay.as_ref().is_some_and(|history|
                             v["params"]["sessionId"].as_str() != Some(history.session_id.as_str()))) {
@@ -530,6 +586,11 @@ impl Client {
         *self.remote.lock().await = remote.to_string();
         Ok(history.turns)
     }
+    pub async fn mcp_servers(&self) -> Option<Value> {
+        let remote = self.remote.lock().await;
+        self.mcp_status.lock().ok()?.get(remote.as_str()).cloned()
+    }
+
     pub async fn publish_slash_commands(&self) {
         let remote = self.remote.lock().await.clone();
         if let Ok(mut state) = self.commands.lock() {
@@ -789,6 +850,18 @@ for line in sys.stdin:
         report["_meta"]["kiro"]["replay"] = json!(false);
         report["_meta"]["kiro"]["usagePercentage"] = json!("7.5");
         assert!(kiro_context_report(&report, "live").is_none());
+    }
+
+    #[test]
+    fn mcp_status_only_exposes_safe_summary_fields() {
+        let snapshot = mcp_status(&json!({"servers":[
+            {"name":"direct","status":"failed","failedAuthorization":true,"authorizationUrl":"https://example.test/private","errorMessage":"private"},
+            {"name":"bridge","status":"connected","tools":[{"name":"search","description":"private"}],"resources":[{}]},
+        ]})).unwrap();
+        assert_eq!(snapshot, json!([
+            {"name":"direct","status":"authorization_required","toolCount":null,"toolNames":[]},
+            {"name":"bridge","status":"connected","toolCount":1,"toolNames":["search"]},
+        ]));
     }
 
     #[test]

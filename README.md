@@ -34,6 +34,8 @@ implemented.
 - A context meter shows provider-reported token usage. The transcript records
   provider compaction and any retained summary. Live sessions that advertise
   `/compact` or Kiro V3’s compaction extension offer **Compact now** beside the meter when idle.
+- Live Kiro sessions show MCP server status and tool counts under conversation
+  **Details** when Kiro reports them.
 - Desktop alerts for completed responses and new approvals while Agentrance is
   in the background. The dock or taskbar counts pending approvals across open
   workspaces where the desktop supports icon badges.

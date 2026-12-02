@@ -19,6 +19,7 @@ mod project_brief;
 mod git_diff;
 mod project_file;
 mod project_editor;
+mod external_link;
 mod project_browser;
 mod history_search;
 use rusqlite::{params, Connection};
@@ -62,6 +63,10 @@ fn finish_app_exit(app: tauri::AppHandle) {
     app.exit(0);
 }
 fn event(app: &tauri::AppHandle, id: &str, kind: &str, data: Value) {
+    if kind == "mcp_status" {
+        let _ = app.emit("mcp-status-changed", id);
+        return;
+    }
     let saved = record_event(app, id, kind, data);
     if kind == "permission" && saved.is_some() {
         desktop_attention::notify_in_background(app, "A conversation is waiting for your approval.");
@@ -415,6 +420,12 @@ async fn prompt(app: tauri::AppHandle, id: String, text: String, attachments: Op
     result.map(|_| ())
 }
 #[tauri::command]
+async fn mcp_servers(app: tauri::AppHandle, id: String) -> Option<Value> {
+    let client = app.state::<AppState>().clients.lock().await.get(&id).cloned()?;
+    if !client.is_connected() { return None; }
+    client.mcp_servers().await
+}
+#[tauri::command]
 async fn compact_kiro(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let client = app.state::<AppState>().clients.lock().await.get(&id).cloned()
         .ok_or("Continue the conversation before compacting context")?;
@@ -607,6 +618,7 @@ fn main() {
             git_diff::git_diff_file,
             project_file::read_project_file,
             project_editor::open_project_in_editor,
+            external_link::open_web_link,
             project_file::working_file_available,
             project_browser::list_project_directory,
             history_search::search_conversations,
@@ -629,6 +641,7 @@ fn main() {
             set_model,
             prompt,
             compact_kiro,
+            mcp_servers,
             permission,
             cancel,
             history,

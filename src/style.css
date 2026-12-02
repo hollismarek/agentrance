@@ -569,7 +569,20 @@ html,body,#root{overflow:clip}
 .compaction-entry{margin:6px 0;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--control);overflow-wrap:anywhere}
 .compaction-entry small{display:block}
 
-.answer-markdown .code-reference{color:var(--accent-text);text-decoration:underline;cursor:pointer}
+.answer-markdown :is(.code-reference,.external-web-link){color:var(--accent-text);text-decoration:underline;cursor:pointer}
+.answer-markdown .external-web-link{display:inline;padding:0;border:0;background:none;text-align:inherit;overflow-wrap:anywhere}
 .answer-code-block{position:relative}
 .answer-code-block>.copy-action{display:flex;justify-content:flex-end}
 .editor-launch-error{flex-basis:100%;overflow-wrap:anywhere}
+.mcp-server-status{margin-block:4px}
+.mcp-server-status ul{margin:2px 0;padding-inline-start:16px}
+
+.mcp-load-tool{
+  appearance:none;-webkit-appearance:none;box-sizing:border-box;
+  width:96px;max-width:calc(100% - 6px);
+  margin-inline-start:6px;padding:3px 18px 3px 6px;
+  font-size:11px;line-height:14px;vertical-align:middle;
+  background-image:linear-gradient(45deg,transparent 50%,#35464d 50%),linear-gradient(135deg,#35464d 50%,transparent 50%);
+  background-position:calc(100% - 10px) center,calc(100% - 6px) center;
+  background-size:4px 4px;background-repeat:no-repeat;
+}

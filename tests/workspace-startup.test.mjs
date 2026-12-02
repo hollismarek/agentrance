@@ -422,17 +422,21 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
  const entries=chats.map(({id,title,cwd})=>({id,name:title,project:cwd,layout:{
   mode:'single',groups:[[id],[],[],[]],selected:[id,null,null,null],focus:0,
  }}));
- const snapshot=JSON.stringify({version:2,workspaces:{active:'one',entries},drafts:{},recentProjects:[]});
+ const snapshot=JSON.stringify({version:2,workspaces:{active:'one',entries},drafts:{one:{text:'Find up to five titles.',missingAttachments:[]}},recentProjects:[]});
  const providers=JSON.stringify([{id:'test',name:'Test ACP',executable:'test-acp',cwd:'/first',args:[],env:{}}]);
  const responses={history:chats,messages:[],load_workspace:snapshot,load_provider_settings:providers,discover_providers:[],
   app_channel:'Development',startup_directory:'/first',backup_profile_status:{pending:false,hasPrevious:false},
   save_workspace:null,enable_workspace_recovery_guard:null};
  const handlers=new Map(),badgeCounts=[];
+ const toolPrompts=[];
+ let mcpReport=[{name:'notion-ide',status:'connecting',toolCount:null}];
  const publish=(kind,data,seq)=>handlers.get('agent-event')({payload:{session:'one',kind,data,seq}});
  globalThis.__recoveryTest={
   listen:(name,handler)=>{handlers.set(name,handler);return()=>handlers.delete(name)},
   invoke:async(command,args)=>{
    if(command==='set_pending_approval_badge'){badgeCounts.push(args.count);return}
+   if(command==='prompt'){toolPrompts.push(args);return}
+   if(command==='mcp_servers'){assert.equal(args.id,'one');return mcpReport}
    if(command==='read_project_file'){assert.deepEqual(args,{project:'/first',file:'src/main.ts'});return {kind:'text',text:'first\nsecond\nthird'}}
    if(command==='resume_session'){
     publish('permission',{request:1,agentranceConnectionId:'next',params:{toolCall:{toolCallId:'read'},options:[]}},1);
@@ -459,8 +463,34 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
   await click('Session usage…');
   assert.deepEqual(options(),['one']);
   await click('Close');
+  const details=document.querySelector('.session-details');
+  await act(async()=>{details.open=true});
+  await click('MCP servers');
+  assert.match(document.querySelector('.mcp-server-status').textContent,/Continue the conversation/);
   await click('Continue conversation');
   assert.deepEqual(badgeCounts,[0,1]);
+  assert.match(document.querySelector('.mcp-server-status').textContent,/notion-ide · Connecting/);
+  mcpReport=[{name:'notion-ide',status:'connected',toolCount:77,toolNames:['notion-search']},{name:'notion-test',status:'authorization_required',toolCount:null}];
+  await act(async()=>handlers.get('mcp-status-changed')({payload:'one'}));
+  assert.match(document.querySelector('.mcp-server-status').textContent,/notion-ide · Connected · 77 tools/);
+  assert.match(document.querySelector('.mcp-server-status').textContent,/notion-test · Authorization required/);
+  const toolPicker=document.querySelector('select[aria-label="Load tool from notion-ide"]');
+  assert.ok(toolPicker);
+  assert.equal(document.querySelector('select[aria-label="Load tool from notion-test"]'),null);
+  const composer=document.querySelector('textarea');
+  assert.equal(composer.value,'Find up to five titles.');
+  await act(async()=>{
+   toolPicker.value='notion-search';
+   toolPicker.dispatchEvent(new window.Event('change',{bubbles:true}));
+  });
+  assert.equal(toolPrompts.length,1);
+  assert.equal(toolPrompts[0].id,'one');
+  assert.equal(toolPrompts[0].text,'Load tool::notion-ide::notion-search.');
+  assert.deepEqual(toolPrompts[0].attachments,[]);
+  assert.equal(composer.value,'Find up to five titles.');
+  assert.equal(toolPicker.disabled,true);
+  await click('MCP servers');
+  await act(async()=>{details.open=false});
   await act(async()=>publish('delta','See `src/main.ts:2–3` and [the file](/first/src/main.ts#L2C1-L3C4).',3));
   const refs=document.querySelectorAll('.code-reference');
   assert.equal(refs.length,2);
