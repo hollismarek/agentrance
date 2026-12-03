@@ -67,6 +67,59 @@ fn native(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
 fn node(dirs: &[PathBuf], preferred: &Path) -> Option<PathBuf> {
     native(&[preferred.to_path_buf()], "node").or_else(|| native(dirs, "node"))
 }
+pub(crate) fn provider_runtime_path(provider: &Provider, executable: &Path) -> Option<std::ffi::OsString> {
+    let name = executable.file_stem()?;
+    let uses_node = name.eq_ignore_ascii_case("node");
+    if !(uses_node || name.eq_ignore_ascii_case("kiro-cli"))
+        || provider.env.keys().any(|key| {
+            if cfg!(windows) { key.eq_ignore_ascii_case("PATH") } else { key == "PATH" }
+        })
+    {
+        return None;
+    }
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let mut candidates = Vec::new();
+    if uses_node {
+        if let Some(dir) = executable.parent() {
+            push(&mut candidates, dir.to_path_buf());
+        }
+    }
+    if let Some(home) = std::env::home_dir() {
+        candidates.extend(search_dirs(&home));
+    }
+    with_node_runtime(&inherited, &candidates)
+}
+
+fn with_node_runtime(inherited: &std::ffi::OsStr, candidates: &[PathBuf]) -> Option<std::ffi::OsString> {
+    fn has_npx(dir: &Path) -> bool {
+        if cfg!(windows) {
+            runnable(&dir.join("npx.exe")) || runnable(&dir.join("npx.cmd"))
+        } else {
+            runnable(&dir.join("npx"))
+        }
+    }
+
+    let mut paths: Vec<_> = if inherited.is_empty() {
+        Vec::new()
+    } else {
+        std::env::split_paths(inherited).collect()
+    };
+    let absolute: Vec<_> = paths.iter().filter(|dir| dir.is_absolute()).cloned().collect();
+    if native(&absolute, "node").is_some() && absolute.iter().any(|dir| has_npx(dir)) {
+        return None;
+    }
+    let runtime = candidates.iter().find(|dir| {
+        dir.is_absolute() && native(std::slice::from_ref(dir), "node").is_some() && has_npx(dir)
+    })?;
+    // npx can resolve Node through PATH, so the fallback must precede any
+    // partial installation. Preserve the order of the inherited directories.
+    let position = paths.iter().position(|dir| {
+        dir.is_absolute() && (native(std::slice::from_ref(dir), "node").is_some() || has_npx(dir))
+    }).unwrap_or(paths.len());
+    paths.insert(position, runtime.clone());
+    std::env::join_paths(paths).ok()
+}
+
 fn candidate(id: &str, name: &str, executable: PathBuf, args: Vec<String>) -> Option<Provider> {
     Some(Provider {
         id: id.into(),
@@ -249,6 +302,26 @@ mod tests {
             name.into()
         })
     }
+    #[test]
+    fn runtime_fallback_keeps_node_and_npx_together() {
+        let root = tempfile::tempdir().unwrap();
+        let inherited = root.path().join("desktop");
+        let incomplete = root.path().join("node-only");
+        let runtime = root.path().join("node-and-npx");
+        fake(&binary(&incomplete, "node"), "");
+        fake(&binary(&runtime, "node"), "");
+        fake(&runtime.join(if cfg!(windows) { "npx.cmd" } else { "npx" }), "");
+        let original = std::env::join_paths([&inherited]).unwrap();
+        let candidates = [incomplete.clone(), runtime.clone()];
+        let paths = with_node_runtime(&original, &candidates).unwrap();
+        assert_eq!(std::env::split_paths(&paths).collect::<Vec<_>>(), [inherited.clone(), runtime.clone()]);
+
+        let mixed = std::env::join_paths([&inherited, &incomplete]).unwrap();
+        let paths = with_node_runtime(&mixed, &candidates).unwrap();
+        assert_eq!(std::env::split_paths(&paths).collect::<Vec<_>>(), [inherited, runtime, incomplete]);
+        assert!(with_node_runtime(&paths, &candidates).is_none());
+    }
+
     #[test]
     fn discovery_reads_metadata_without_running_providers_or_confusing_plain_codex() {
         let root =

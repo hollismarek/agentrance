@@ -7,7 +7,7 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, Command},
-    sync::{oneshot, Mutex as AsyncMutex, MutexGuard},
+    sync::{oneshot, watch, Mutex as AsyncMutex, MutexGuard},
 };
 const DIAGNOSTIC_LIMIT: usize = 8192;
 #[derive(Default)]
@@ -28,6 +28,7 @@ impl DiagnosticTail {
 }
 struct Pending {
     tx: oneshot::Sender<Result<Value, String>>,
+    permission_activity: Option<watch::Sender<Option<tokio::time::Instant>>>,
     method: String,
     revision: u64,
     mode: Option<String>,
@@ -217,7 +218,11 @@ impl Client {
     }
     pub(crate) async fn start_transport(p: &Provider, emit: EventSink) -> Result<Arc<Self>, String> {
         let executable=platform::provider_executable(p)?;
+        let runtime_path = discovery::provider_runtime_path(p, &executable);
         let mut command=Command::new(executable);
+        if let Some(path) = runtime_path {
+            command.env("PATH", path);
+        }
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW; stdio remains piped.
         let mut child = command
@@ -439,10 +444,15 @@ impl Client {
                             let _ = write(&input, response).await;
                             continue;
                         }
-                        permissions
-                            .lock()
-                            .await
-                            .insert(v["id"].to_string(), v["params"].clone());
+                        {
+                            let mut permissions = permissions.lock().await;
+                            permissions.insert(v["id"].to_string(), v["params"].clone());
+                            for request in pending.lock().await.values() {
+                                if let Some(activity) = &request.permission_activity {
+                                    activity.send_replace(None);
+                                }
+                            }
+                        }
                         emit(
                             "permission",
                             json!({"request":v["id"],"params":v["params"],"agentranceConnectionId":connection_id}),
@@ -452,7 +462,12 @@ impl Client {
                         let _ = write(&input, response).await;
                     }
                 } else if let Some(n) = v["id"].as_u64() {
-                    if let Some(request) = pending.lock().await.remove(&n) {
+                    let request = pending.lock().await.remove(&n);
+                    if let Some(request) = request {
+                        if request.method == "session/prompt" {
+                            // Expire this turn's approvals before the next prompt can start.
+                            permissions.lock().await.clear();
+                        }
                         if v.get("error").is_none() {
                             // Apply setup/configuration results in wire order,
                             // before waking callers, so later notifications win.
@@ -700,24 +715,31 @@ impl Client {
         let _dispatch = self.turn_dispatch.lock().await;
         self.cancel_pending_prompt().await
     }
-    pub async fn request_prompt(&self, params: Value, dispatch: MutexGuard<'_, ()>, on_written: impl FnOnce()) -> Result<Value, String> {
-        self.request_dispatched("session/prompt", params, Duration::from_secs(1800), Some(dispatch), on_written).await
+    pub async fn request_prompt(&self, params: Value, dispatch: MutexGuard<'_, ()>, duration: Duration, on_written: impl FnOnce()) -> Result<Value, String> {
+        self.request_dispatched("session/prompt", params, duration, Some(dispatch), on_written).await
     }
     async fn request_dispatched(&self, method: &str, params: Value, duration: Duration, dispatch: Option<MutexGuard<'_, ()>>, on_written: impl FnOnce()) -> Result<Value, String> {
         if !self.is_connected() { return Err(self.diagnostic_error("Provider disconnected; continue the conversation to reconnect")); }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
+        let (tx, mut rx) = oneshot::channel();
+        let prompt = method == "session/prompt";
+        let permissions = if prompt { Some(self.permissions.lock().await) } else { None };
+        let initial_activity = permissions.as_ref().filter(|requests| !requests.is_empty())
+            .is_none().then(tokio::time::Instant::now);
+        let (permission_activity, mut approval_updates) = watch::channel(initial_activity);
         let revision = self.agents.lock().map_err(|e| e.to_string())?.mode_revision;
         let mode = params["modeId"].as_str().map(String::from);
         self.pending.lock().await.insert(
             id,
             Pending {
                 tx,
+                permission_activity: prompt.then_some(permission_activity),
                 method: method.into(),
                 revision,
                 mode,
             },
         );
+        drop(permissions);
         if let Err(e) = self
             .send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
             .await
@@ -728,23 +750,36 @@ impl Client {
         on_written();
         // A cancellation can now follow this request in wire order.
         drop(dispatch);
-        let result = tokio::time::timeout(
-            duration,
-            rx,
-        )
-        .await;
+        let started = tokio::time::Instant::now();
+        let result = if prompt {
+            loop {
+                let deadline = (*approval_updates.borrow_and_update())
+                    .map(|activity| activity.max(started) + duration);
+                tokio::select! {
+                    biased;
+                    reply = &mut rx => break Some(reply),
+                    Ok(()) = approval_updates.changed() => {}
+                    () = async {
+                        match deadline {
+                            Some(deadline) => tokio::time::sleep_until(deadline).await,
+                            None => std::future::pending().await,
+                        }
+                    } => break None,
+                }
+            }
+        } else {
+            tokio::time::timeout_at(started + duration, rx).await.ok()
+        };
         self.pending.lock().await.remove(&id);
-        if result.is_err() {
+        let Some(result) = result else {
             self.stop(true);
             self.permissions.lock().await.clear();
             for (_, request) in self.pending.lock().await.drain() {
                 let _ = request.tx.send(Err("Provider disconnected after timeout".into()));
             }
             return Err(self.diagnostic_error("Provider response timed out; connection closed. Continue the conversation to reconnect."));
-        }
-        let reply = result
-            .map_err(|_| "Provider response timed out".to_string())?
-            .map_err(|_| "Provider disconnected".to_string())?;
+        };
+        let reply = result.map_err(|_| "Provider disconnected".to_string())?;
         reply.map_err(|error| {
             if matches!(method, "initialize" | "session/new" | "session/load" | "session/resume") && !error.contains("Provider diagnostics (stderr") {
                 self.diagnostics.lock().unwrap_or_else(|e| e.into_inner()).describe(&error)
@@ -776,6 +811,14 @@ impl Client {
         let decision = json!({"request":request,"option":option,"optionKind":selected.map(|o|o["kind"].clone()),"optionName":selected.map(|o|o["name"].clone()),"agentranceConnectionId":self.connection_id});
         self.send(json!({"jsonrpc":"2.0","id":request,"result":{"outcome":match &option{Some(o)=>json!({"outcome":"selected","optionId":o}),None=>json!({"outcome":"cancelled"})}}})).await?;
         permissions.remove(&request.to_string());
+        if permissions.is_empty() {
+            let decision_at = tokio::time::Instant::now();
+            for pending in self.pending.lock().await.values() {
+                if let Some(activity) = &pending.permission_activity {
+                    activity.send_replace(Some(decision_at));
+                }
+            }
+        }
         Ok(decision)
     }
 }
@@ -907,11 +950,11 @@ sys.stdin.read()
         let (turn, dispatch) = client.begin_prompt(false).await.unwrap();
         let original = async {
             let _turn = turn;
-            client.request_prompt(params("original"), dispatch, || {}).await.unwrap()
+            client.request_prompt(params("original"), dispatch, Duration::from_secs(30), || {}).await.unwrap()
         };
         let interrupt = async {
             let (_turn, dispatch) = client.begin_prompt(true).await.unwrap();
-            client.request_prompt(params("correction"), dispatch, || {}).await.unwrap()
+            client.request_prompt(params("correction"), dispatch, Duration::from_secs(30), || {}).await.unwrap()
         };
         let (first, second) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(original, interrupt)
@@ -986,6 +1029,7 @@ time.sleep(15)
         let result = tokio::time::timeout(Duration::from_secs(5), client.request_prompt(
             json!({"sessionId":"remote","prompt":[{"type":"text","text":"correction"}]}),
             dispatch,
+            Duration::from_secs(30),
             || acknowledged = true,
         )).await.expect("writing to a closed pipe should fail promptly");
         assert!(result.is_err());
@@ -1002,6 +1046,94 @@ time.sleep(15)
         assert!(error.contains("Login required: run provider login"),"{error}");
         assert!(!events.lock().unwrap().iter().any(|kind| kind=="tool" || kind=="delta"));
     }
+    #[tokio::test]
+    async fn pending_permissions_pause_the_prompt_deadline() {
+        let script = r#"
+import json, sys, time
+def send(message):
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+init = json.loads(sys.stdin.readline())
+send({"id": init["id"], "result": {}})
+prompt = json.loads(sys.stdin.readline())
+time.sleep(.55)
+for approval in ["first", "second"]:
+    send({"id": approval, "method": "session/request_permission",
+          "params": {"options": [{"optionId": "allow", "kind": "allow_once"}]}})
+for approval in ["first", "second"]:
+    decision = json.loads(sys.stdin.readline())
+    assert decision["id"] == approval
+    assert decision["result"]["outcome"]["optionId"] == "allow"
+time.sleep(.6)
+send({"id": prompt["id"], "result": {"stopReason": "end_turn"}})
+sys.stdin.readline()
+"#;
+        let provider = Provider {
+            id: "approval".into(), name: "Approval".into(), executable: test_python(),
+            args: vec!["-u".into(), "-c".into(), script.into()], env: HashMap::new(),
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+        };
+        let requested = Arc::new(tokio::sync::Notify::new());
+        let notify = requested.clone();
+        let client = Client::start_transport(&provider, Arc::new(move |kind, data| {
+            if kind == "permission" && data["request"] == "second" { notify.notify_one(); }
+        })).await.unwrap();
+        client.request_with_timeout("initialize", json!({}), Duration::from_secs(5)).await.unwrap();
+        let (reply, ()) = tokio::join!(
+            client.request_with_timeout("session/prompt", json!({}), Duration::from_secs(1)),
+            async {
+                tokio::time::timeout(Duration::from_secs(2), requested.notified()).await.unwrap();
+                client.respond_permission(json!("first"), Some("allow".into())).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                client.respond_permission(json!("second"), Some("allow".into())).await.unwrap();
+            },
+        );
+        assert_eq!(reply.unwrap()["stopReason"], "end_turn");
+        assert!(client.is_connected());
+    }
+
+    #[tokio::test]
+    async fn cancelled_prompt_does_not_pause_the_next_prompt_deadline() {
+        let script = r#"
+import json, sys, time
+def receive():
+    return json.loads(sys.stdin.readline())
+def send(message):
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+init = receive()
+send({"id": init["id"], "result": {}})
+prompt = receive()
+send({"id": "unanswered", "method": "session/request_permission", "params": {}})
+assert receive()["method"] == "session/cancel"
+send({"id": prompt["id"], "result": {"stopReason": "cancelled"}})
+assert receive()["method"] == "session/prompt"
+time.sleep(10)
+"#;
+        let provider = Provider {
+            id: "cancel".into(), name: "Cancel".into(), executable: test_python(),
+            args: vec!["-u".into(), "-c".into(), script.into()], env: HashMap::new(),
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+        };
+        let requested = Arc::new(tokio::sync::Notify::new());
+        let notify = requested.clone();
+        let client = Client::start_transport(&provider, Arc::new(move |kind, _| {
+            if kind == "permission" { notify.notify_one(); }
+        })).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            client.request("initialize", json!({})).await.unwrap();
+            let (reply, ()) = tokio::join!(
+                client.request_with_timeout("session/prompt", json!({}), Duration::from_secs(2)),
+                async {
+                    requested.notified().await;
+                    client.cancel_turn().await.unwrap();
+                },
+            );
+            assert_eq!(reply.unwrap()["stopReason"], "cancelled");
+            let error = client.request_with_timeout("session/prompt", json!({}), Duration::from_millis(100))
+                .await.unwrap_err();
+            assert!(error.contains("Provider response timed out"), "{error}");
+        }).await.expect("An unanswered approval must not disable the next prompt timeout");
+    }
+
     #[tokio::test]
     async fn timeout_disconnects_and_rejects_late_turns() {
         let p=Provider{id:"timeout".into(),name:"Timeout".into(),executable:test_python(),args:vec!["-u".into(),"-c".into(),"import sys,time; sys.stdin.readline(); time.sleep(.15); print('{\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"late\"}}}}'); time.sleep(1)".into()],env:HashMap::new(),cwd:std::env::temp_dir().to_string_lossy().into_owned()};

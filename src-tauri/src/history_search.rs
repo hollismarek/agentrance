@@ -61,10 +61,10 @@ fn search_history(db: &Connection, query: &str) -> rusqlite::Result<SearchResult
                 let Ok(value) = serde_json::from_str::<Value>(&data) else {
                     continue;
                 };
-                let Some(text) = value
-                    .as_str()
-                    .or_else(|| (kind == "error").then_some(data.as_str()))
-                else {
+                let prompt = (kind == "user").then(|| storage::prompt_display(&value)).flatten();
+                let Some(text) = prompt.as_deref().or_else(|| value.as_str()).or_else(|| {
+                    (kind == "error").then(|| value["message"].as_str().unwrap_or(data.as_str()))
+                }) else {
                     continue;
                 };
                 if anchor.is_none() {

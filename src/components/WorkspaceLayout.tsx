@@ -5,7 +5,7 @@ import {resumeProvider} from '../providers';
 import type {Provider} from '../types';
 import type {useSessions} from '../useSessions';
 import {initialWorkspace,workspaceReducer,paneCount} from '../workspace';
-import {editDraft,clearRecordedDraft,setAttachments,type Drafts} from '../drafts';
+import {editDraft,clearRecordedDraft,outstandingAttachments,setAttachments,type Drafts} from '../drafts';
 import {chatTitle} from '../history';
 import {SessionPane,type ConversationFindRequest} from './SessionPane';
 import type {ProjectFileLocation} from './ProjectFileView';
@@ -70,8 +70,10 @@ export function WorkspaceLayout({workspaceId='default',workspace,dispatch,desk,p
       <div className="workspace-frame"><div ref={splitRef} className={`workspace ${focusedPane!==null?'single':workspace.mode} ${count>2&&focusedPane===null?'multi':''}`}>
         {paneIndices.map(p=>{
           const id=workspace.selected[p],session=desk.sessions.find(s=>s.id===id);
-          const text=id?drafts[id]?.text??'':'';
-          const canSend=!fileLoading[id??'']&&!!session?.live&&!session.compacting&&!session.correcting&&(!session.busy||session.canCorrect)&&!session.resuming&&!session.changingAgent&&!session.changingModel&&(!!text.trim()||!!drafts[id??'']?.attachments?.length);
+          const draft=id?drafts[id]:undefined;
+          const text=draft?.text??'';
+          const missing=outstandingAttachments(draft);
+          const canSend=!missing.length&&!fileLoading[id??'']&&!!session?.live&&!session.compacting&&!session.correcting&&(!session.busy||session.canCorrect)&&!session.resuming&&!session.changingAgent&&!session.changingModel&&(!!text.trim()||!!drafts[id??'']?.attachments?.length);
           return <React.Fragment key={p}>
             {count===2&&focusedPane===null&&p===1&&<div className="pane-divider" role="separator" tabIndex={canResize?0:undefined} aria-label={canResize?'Resize conversation panes':'Conversation panes are at their minimum height'} aria-orientation={stacked?'horizontal':'vertical'} aria-disabled={!canResize||undefined} aria-valuemin={canResize?minimum:undefined} aria-valuemax={canResize?maximum:undefined} aria-valuenow={canResize?Math.round(ratio):undefined}
               style={{flexBasis:dividerSize}}
@@ -90,11 +92,22 @@ export function WorkspaceLayout({workspaceId='default',workspace,dispatch,desk,p
               </div>
               {session&&id?<>
                 <ErrorBoundary key={id} label={`${session.provider} conversation`}>
-                  <SessionPane onLoadTool={session.live&&!session.busy&&!session.compacting&&!session.correcting&&!session.resuming&&!session.changingAgent&&!session.changingModel
+                  <SessionPane retryBlocked={!!(text||drafts[id]?.attachments?.length||drafts[id]?.missingAttachments?.length||fileLoading[id])}
+                    onRetryPrompt={prompt=>setDrafts(all=>{
+                      const draft=all[id];
+                      if(draft?.text||draft?.attachments?.length||draft?.missingAttachments?.length||fileLoading[id])return all;
+                      return {...all,[id]:{...editDraft(all,id,prompt.text)[id],missingAttachments:prompt.attachmentNames}};
+                    })}
+                    onLoadTool={session.live&&!session.busy&&!session.compacting&&!session.correcting&&!session.resuming&&!session.changingAgent&&!session.changingModel
                     ?identifier=>void desk.send([id],`Load ${identifier}.`)
                     :undefined} onOpenFile={onOpenFile} findRequest={findRequest?.sessionId===id?findRequest:undefined} onFindHandled={onFindHandled} scrollPositions={scrollPositions.current} session={session} onHelp={()=>onHelp(id)} onConnectionDetails={()=>onHelp(id,'connection')} onUsage={()=>onHelp(id,'usage')} onModel={modelId=>void desk.setModel(id,modelId)} onAgent={agentId=>void desk.setAgent(id,agentId)} resumeAvailable={!!resumeProvider(providers,session)}
                     onResume={()=>{const provider=resumeProvider(providers,session);if(provider)void desk.resume(session,provider)}} onPermission={async(request,option)=>{await invoke('permission',{id,request,option})}} onCancel={()=>void desk.cancel(id)}>
-                    {!!drafts[id]?.missingAttachments?.length&&<p className="draft-recovery" role="status">Attachments were not restored: {drafts[id].missingAttachments!.join(', ')}. Reattach them before sending. <button onClick={()=>setDrafts(all=>({...all,[id]:{...all[id],missingAttachments:[]}}))}>Dismiss</button></p>}
+                    {!!missing.length&&<div className="draft-recovery">
+                      <span role="status">Reattach before sending: {missing.join(', ')}.</span>{' '}
+                      <button type="button" onClick={()=>setDrafts(all=>({...all,[id]:{...editDraft(all,id,all[id]?.text??'')[id],missingAttachments:[]}}))}>
+                        Continue without missing files
+                      </button>
+                    </div>}
                     <Composer key={id} secondaryAction={<><ContextMeter session={session}/><CompactContextButton session={session} onCompact={route=>void (route==='kiro'?desk.compactKiro(id):desk.send([id],'/compact'))}/></>} commandEvents={session.live?session.items:undefined} onAttachmentBusy={busy=>setFileLoading(all=>{const next={...all};const count=pendingReadCount(next[id]??0,busy);if(count)next[id]=count;else delete next[id];return next})} attachments={drafts[id]?.attachments??[]} onAttachments={files=>setDrafts(d=>setAttachments(d,id,files))} text={text} onText={value=>setDrafts(d=>editDraft(d,id,value))} canSend={!!canSend} sendOnEnter={!session.busy&&!session.correcting} sendLabel={session.correcting?'Stopping…':session.busy&&session.canCorrect?'Stop and send correction':'Send'} label={`Message to ${session.provider}`} onSend={()=>{if(canSend){const revision=drafts[id]?.revision??0;const attachments=drafts[id]?.attachments??[];void desk.send([id],text,attachments,{},[],()=>setDrafts(d=>clearRecordedDraft(d,id,revision)),session.busy)}}}/>
                   </SessionPane>
                 </ErrorBoundary></>:<div className="empty"><h2>{workspace.groups.some(group=>group.length)?'Choose a conversation':'A second perspective starts here.'}</h2><p>{workspace.mode==='single'?'Start a session or open a chat from history.':'Click this pane, then start a session or open a chat from history.'}</p></div>}

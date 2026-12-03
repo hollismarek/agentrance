@@ -2,12 +2,14 @@ import React,{useEffect,useRef,useState} from 'react';
 import type {Provider} from '../types';
 import type {ThemePreference} from '../theme';
 import {toProviderForm,providersFromForms,uniqueProvider,providerIsConfigured,providerPreset,type ProviderForm} from '../providerForms';
-export function ProviderSettings({providers,onSave,onClose,theme='system',onTheme,detected=[],detecting=false,discoveryError='',onDiscover,editor,onEditor}: {
+export function ProviderSettings({providers,onSave,onClose,theme='system',onTheme,detected=[],detecting=false,discoveryError='',onDiscover,editor,onEditor,timeoutMinutes=30,onTimeoutMinutes}: {
   providers:Provider[];onSave:(p:Provider[])=>Promise<void>;onClose:()=>void;
+  timeoutMinutes?:number;onTimeoutMinutes?:(minutes:number)=>void;
   editor?:string;onEditor?:(path:string)=>void;
   theme?:ThemePreference;onTheme?:(value:ThemePreference)=>void;
   detected?:Provider[];detecting?:boolean;discoveryError?:string;onDiscover?:()=>Promise<Provider[]>;
 }) {
+  const [timeout,setTimeout]=useState(String(timeoutMinutes));
   const [editorPath,setEditorPath]=useState(editor??'');
   const [forms,setForms]=useState(()=>providers.map(toProviderForm));
   const [sharedProject,setSharedProject]=useState(providers[0]?.cwd??'');
@@ -24,7 +26,14 @@ export function ProviderSettings({providers,onSave,onClose,theme='system',onThem
   function add(provider:Provider){setForms(all=>[...all,toProviderForm(uniqueProvider(provider,all,sharedProject||all[0]?.cwd||''))])}
   async function save(){
     if(saving)return;setSaving(true);setError('');
-    try{await onSave(providersFromForms(forms));onEditor?.(editorPath)}catch(e){setError(String(e))}finally{setSaving(false)}
+    try{
+      const minutes=Number(timeout);
+      if(onTimeoutMinutes&&(!Number.isInteger(minutes)||minutes<1||minutes>1440))
+        throw Error('Enter a response timeout from 1 to 1,440 minutes.');
+      await onSave(providersFromForms(forms));
+      onEditor?.(editorPath);
+      onTimeoutMinutes?.(minutes);
+    }catch(e){setError(String(e))}finally{setSaving(false)}
   }
   function keyboard(e:React.KeyboardEvent){
     if(e.key==='Escape'&&!saving){e.preventDefault();onClose()}
@@ -40,6 +49,10 @@ export function ProviderSettings({providers,onSave,onClose,theme='system',onThem
       <label className="settings-field">Theme<select aria-label="Appearance" value={theme} onChange={e=>onTheme?.(e.target.value as ThemePreference)}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
       <p className="muted">System follows your OS. Appearance changes apply immediately and are saved separately for Stable and Development.</p>
     </section>
+    {onTimeoutMinutes&&<section className="settings-section"><h3>Responses</h3>
+      <label className="settings-field">Response timeout (minutes)<input type="number" min={1} max={1440} step={1} required disabled={saving} value={timeout} onChange={event=>setTimeout(event.target.value)}/></label>
+      <p className="muted">Applies to new prompts. The timer pauses while approvals are pending and restarts after the last decision.</p>
+    </section>}
     {onEditor&&<section className="settings-section"><h3>External editor</h3>
       <label className="settings-field">Editor executable or macOS app path<input value={editorPath} onChange={event=>setEditorPath(event.target.value)} placeholder="Use the system text editor"/></label>
       <p className="muted">Enter an absolute executable path or a macOS .app path to open files and projects in your editor. With no override, folders open in the system file manager.</p>

@@ -1,7 +1,8 @@
 import type {ActivityEvent} from './activity';
 import {contextMeasurement,type ContextMeasurement} from './contextUsage';
 export type Compaction={id:string;offset:number;status:string;summary:string;error?:string;before?:ContextMeasurement;after?:ContextMeasurement};
-export type ChatTurn={key:string;question:string|null;answer:string;errors:string[];complete:boolean;stopReason?:string;compactions?:Compaction[]};
+export type RetryPrompt={text:string;attachmentNames:string[]};
+export type ChatTurn={key:string;question:string|null;retryPrompt?:RetryPrompt;answer:string;errors:string[];complete:boolean;stopReason?:string;compactions?:Compaction[]};
 export function conversationTurns(events:ActivityEvent[],busy=false):ChatTurn[]{
   const turns:ChatTurn[]=[];let current:ChatTurn|undefined;
   const compactions=new Map<string,Compaction>();
@@ -37,16 +38,24 @@ export function conversationTurns(events:ActivityEvent[],busy=false):ChatTurn[]{
         if(e.data.summary===null||typeof e.data.summary==='string')compaction.summary=e.data.summary??'';
         if(e.data.error===null||typeof e.data.error==='string')compaction.error=e.data.error??undefined;
       }
-    }else if(e.kind==='user'&&typeof e.data==='string'){
+    }else if(e.kind==='user'){
+      const text=typeof e.data==='string'?e.data:e.data?.text;
+      if(typeof text!=='string')continue;
+      const names=e.data?.attachmentNames;
+      const attachmentNames:string[]=Array.isArray(names)?names.filter(name=>typeof name==='string'):[];
       awaitingUsage=undefined;
-      finish();begin(key,e.data);
+      finish();
+      const turn=begin(key,attachmentNames.length?`${text}\n\nAttached: ${attachmentNames.join(', ')}`:text);
+      // Older records with attachments only stored a display string.
+      if(typeof e.data!=='string'||!text.includes('\n\nAttached: '))turn.retryPrompt={text,attachmentNames};
     }
     else if(e.kind==='delta'&&typeof e.data==='string'){
       if(!current||current.complete)begin(key,null);
       current!.answer+=e.data;
     }else if(e.kind==='error'){
-      if(!current||current.complete)begin(key,null);
-      current!.errors.push(typeof e.data==='string'?e.data:JSON.stringify(e.data));
+      const target=typeof e.data?.promptSeq==='number'?turns.find(turn=>turn.key===String(e.data.promptSeq)):undefined;
+      if(!target&&(!current||current.complete))begin(key,null);
+      (target??current!).errors.push(typeof e.data==='string'?e.data:typeof e.data?.message==='string'?e.data.message:JSON.stringify(e.data));
     }else if(e.kind==='done'){
       const reason=(e.data as {stopReason?:unknown}|null)?.stopReason;
       if(current&&!current.complete&&typeof reason==='string')current.stopReason=reason;

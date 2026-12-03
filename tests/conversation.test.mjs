@@ -63,3 +63,15 @@ test('usage from a later prompt is not attributed to an earlier compaction',()=>
  assert.deepEqual(turn.compactions[0].before,{fraction:0.8});
  assert.equal(turn.compactions[0].after,undefined);
 });
+
+test('a prompt failure arriving after disconnect keeps the exact text and attachment names',()=>{
+ const turns=conversationTurns([
+  e('user',{text:'Read this image',attachmentNames:['diagram, final.png']},1),
+  e('disconnected',null,2),
+  e('error',{message:'Provider response timed out',promptSeq:1},3),
+ ]);
+ assert.equal(turns.length,1);
+ assert.deepEqual(turns[0].errors,['Provider response timed out']);
+ assert.deepEqual(turns[0].retryPrompt,{text:'Read this image',attachmentNames:['diagram, final.png']});
+ assert.match(turns[0].question,/Attached: diagram, final.png/);
+});

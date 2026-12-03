@@ -1,6 +1,6 @@
 import {paneCount,workspaceReducer,type Workspace,type LayoutMode} from './workspace';
 import {disambiguateWorkspaceNames,initialWorkspaces,MAX_WORKSPACES,MAX_WORKSPACE_NAME,type Workspaces} from './namedWorkspaces';
-import type {Drafts} from './drafts';
+import {outstandingAttachments,type Drafts} from './drafts';
 
 export type Recovery={workspaces:Workspaces;drafts:Drafts;recentProjects:string[]};
 const modes:LayoutMode[]=['single','columns','rows','three','grid'];
@@ -55,7 +55,7 @@ export function retainRecovery(saved:Recovery,ids:string[]):Recovery {
 
 export function serializeRecovery(workspaces:Workspaces,drafts:Drafts,recentProjects:string[]):string {
  return JSON.stringify({version:2,workspaces:{active:workspaces.active,entries:workspaces.entries},drafts:Object.fromEntries(workspaceSessions(workspaces).map(id=>[id,{
-  text:drafts[id]?.text??'',missingAttachments:[...(drafts[id]?.missingAttachments??[]),...(drafts[id]?.attachments??[]).map(file=>file.name)],
+  text:drafts[id]?.text??'',missingAttachments:[...outstandingAttachments(drafts[id]),...(drafts[id]?.attachments??[]).map(file=>file.name)],
  }])),recentProjects:recentProjects.slice(0,20)});
 }
 // Serialize disk writes; while a write is pending, only the newest snapshot is needed.

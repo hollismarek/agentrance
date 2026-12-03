@@ -163,6 +163,20 @@ pub fn one_line(text: &str, limit: usize) -> String {
         normalized
     }
 }
+pub(crate) fn prompt_display(value: &Value) -> Option<std::borrow::Cow<'_, str>> {
+    if let Some(text) = value.as_str() {
+        return Some(text.into());
+    }
+    let text = value["text"].as_str()?;
+    let names: Vec<_> = value["attachmentNames"].as_array().into_iter().flatten()
+        .filter_map(Value::as_str).collect();
+    if names.is_empty() {
+        Some(text.into())
+    } else {
+        Some(format!("{text}\n\nAttached: {}", names.join(", ")).into())
+    }
+}
+
 pub fn history(db: &Connection) -> rusqlite::Result<Value> {
     let mut q = db.prepare(
         "SELECT id,provider,cwd,provider_id,remote_id,title,
@@ -173,7 +187,7 @@ pub fn history(db: &Connection) -> rusqlite::Result<Value> {
     let rows=q.query_map([],|r|{
         let custom:Option<String>=r.get(5)?;
         let first:Option<String>=r.get(6)?;
-        let prompt=first.and_then(|raw|serde_json::from_str::<Value>(&raw).ok()).and_then(|v|v.as_str().map(String::from)).unwrap_or_default();
+        let prompt=first.and_then(|raw|serde_json::from_str::<Value>(&raw).ok()).and_then(|v|prompt_display(&v).map(|text| text.into_owned())).unwrap_or_default();
         let title=custom.unwrap_or_else(||{let line=one_line(&prompt,88);if line.is_empty(){"New conversation".into()}else{line}});
         Ok(json!({"id":r.get::<_,String>(0)?,"provider":r.get::<_,String>(1)?,"cwd":r.get::<_,String>(2)?,
             "providerId":r.get::<_,Option<String>>(3)?,"canResume":r.get::<_,Option<String>>(4)?.is_some(),

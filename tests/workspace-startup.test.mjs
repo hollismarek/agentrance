@@ -415,6 +415,7 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
  dom.window.matchMedia=()=>({matches:false,addEventListener(){},removeEventListener(){}});
  Object.assign(globalThis,{window:dom.window,document:dom.window.document,localStorage:dom.window.localStorage,
   IS_REACT_ACT_ENVIRONMENT:true,ResizeObserver:class{observe(){}disconnect(){}}});
+ localStorage.setItem('agentrance.promptTimeoutMinutes.Development','75');
  const chats=[
   {id:'one',providerId:'test',canResume:true,title:'First project review',provider:'Test ACP',cwd:'/first'},
   {id:'two',title:'Second project review',provider:'Test ACP',cwd:'/second'},
@@ -428,13 +429,17 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
   app_channel:'Development',startup_directory:'/first',backup_profile_status:{pending:false,hasPrevious:false},
   save_workspace:null,enable_workspace_recovery_guard:null};
  const handlers=new Map(),badgeCounts=[];
- const toolPrompts=[];
+ const toolPrompts=[],closedStarts=[];
  let mcpReport=[{name:'notion-ide',status:'connecting',toolCount:null}];
  const publish=(kind,data,seq)=>handlers.get('agent-event')({payload:{session:'one',kind,data,seq}});
  globalThis.__recoveryTest={
   listen:(name,handler)=>{handlers.set(name,handler);return()=>handlers.delete(name)},
   invoke:async(command,args)=>{
    if(command==='set_pending_approval_badge'){badgeCounts.push(args.count);return}
+   if(command==='validate_project')return args.path;
+   if(command==='new_session')return 'partial';
+   if(command==='messages'&&args.id==='partial')throw Error('Temporary history read failure');
+   if(command==='close_session'){closedStarts.push(args.id);return}
    if(command==='prompt'){toolPrompts.push(args);return}
    if(command==='mcp_servers'){assert.equal(args.id,'one');return mcpReport}
    if(command==='read_project_file'){assert.deepEqual(args,{project:'/first',file:'src/main.ts'});return {kind:'text',text:'first\nsecond\nthird'}}
@@ -460,6 +465,11 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
   await act(async()=>new Function('require','module','exports',output.outputFiles[0].text)(
    name=>name==='react-dom/client'?{createRoot:()=>root}:require(name),appModule,appModule.exports,
   ));
+  await act(async()=>document.querySelector('button[aria-label="New session"]').click());
+  await click('Start session');
+  assert.ok([...document.querySelectorAll('button')].some(button=>button.textContent==='Retry connection'));
+  await click('Cancel');
+  assert.deepEqual(closedStarts,['partial']);
   await click('Session usage…');
   assert.deepEqual(options(),['one']);
   await click('Close');
@@ -485,6 +495,7 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
   });
   assert.equal(toolPrompts.length,1);
   assert.equal(toolPrompts[0].id,'one');
+  assert.equal(toolPrompts[0].timeoutMinutes,75);
   assert.equal(toolPrompts[0].text,'Load tool::notion-ide::notion-search.');
   assert.deepEqual(toolPrompts[0].attachments,[]);
   assert.equal(composer.value,'Find up to five titles.');
@@ -516,4 +527,55 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
   await act(async()=>root.unmount());dom.window.close();
   keys.forEach((key,i)=>{if(old[i])Object.defineProperty(globalThis,key,old[i]);else delete globalThis[key]});
  }
+});
+
+test('retrying a partial startup loads the existing session instead of creating another',async()=>{
+ await withClosingFixture(async()=>{},async fixture=>{
+  const original=fixture.invoke;
+  let creations=0,loads=0;
+  fixture.invoke=async(command,args)=>{
+   if(command==='new_session'){creations++;return 'created'}
+   if(command==='messages'&&args.id==='created'){
+    if(++loads===1)throw Error('Temporary history read failure');
+    return [{kind:'identity',data:{},seq:1}];
+   }
+   return original(command,args);
+  };
+  const provider={id:'kiro',name:'Kiro',cwd:'/project'};
+  const attempt={};
+  const opened=[];
+  await act(async()=>assert.rejects(fixture.state.desk.start(provider,ids=>opened.push(...ids),attempt),/history read failure/));
+  await act(async()=>fixture.state.desk.start(provider,ids=>opened.push(...ids),attempt));
+  assert.equal(creations,1);
+  assert.equal(loads,2);
+  assert.deepEqual(opened,['created']);
+ });
+});
+
+test('retrying a prompt requires matching files or an explicit skip',async()=>{
+ await withClosingFixture(async()=>{},async fixture=>{
+  fixture.renderDesk=true;
+  const file={id:'image',name:'diagram.png',mimeType:'image/png',data:'aGk=',size:2};
+  const original=fixture.invoke;
+  fixture.invoke=async(command,args)=>command==='resume_session'?undefined:original(command,args);
+  await act(async()=>{
+   fixture.state.setDrafts(all=>({...all,chat:{text:'',revision:1}}));
+   const publish=(kind,data,seq)=>fixture.handlers.get('agent-event')({payload:{session:'chat',kind,data,seq}});
+   publish('connection_started',{},1);
+   publish('user',{text:'Review the image',attachmentNames:[file.name]},2);
+   publish('error',{message:'Provider failed',promptSeq:2},3);
+  });
+  await act(async()=>fixture.state.desk.resume(fixture.state.sessions[0],{id:'kiro',name:'Kiro',cwd:'/project'}));
+  const button=label=>[...document.querySelectorAll('button')].find(node=>node.textContent.trim()===label);
+  await act(async()=>button('Resend prompt').click());
+  assert.equal(document.querySelector('textarea').value,'Review the image');
+  const send=()=>document.querySelector('button.primary');
+  assert.equal(send().disabled,true);
+  await act(async()=>fixture.state.setDrafts(all=>({...all,chat:{...all.chat,attachments:[file]}})));
+  assert.equal(send().disabled,false);
+  await act(async()=>fixture.state.setDrafts(all=>({...all,chat:{...all.chat,attachments:[]}})));
+  assert.equal(send().disabled,true);
+  await act(async()=>button('Continue without missing files').click());
+  assert.equal(send().disabled,false);
+ });
 });

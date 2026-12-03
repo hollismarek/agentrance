@@ -101,6 +101,10 @@ prefilled; existing configurations are retained with discoveries available to ad
 Use an absolute provider executable path when desktop PATH differs from your
 terminal. Bare executable names search absolute PATH entries, including a configured
 PATH override. Relative executable paths are rejected with setup guidance.
+With no explicit PATH override, Agentrance can add a discovered Node installation
+to the launch PATH for Kiro CLI and providers launched directly with Node if Node
+or npx is missing. The fallback takes precedence over partial Node installations
+in that provider process. Your system environment is unaffected.
 Windows .cmd/.bat wrappers are deliberately not passed through a shell. For an
 npm-installed ACP adapter, configure the absolute `node.exe` path as `executable`
 and the adapter's JavaScript entry file as the first item in `args`, followed by

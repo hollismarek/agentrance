@@ -1,5 +1,5 @@
 import {invoke} from '@tauri-apps/api/core';
-import React, {useCallback, useEffect, useMemo, useState, useReducer, lazy, Suspense} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState, useReducer, lazy, Suspense} from 'react';
 import {createRoot} from 'react-dom/client';
 import {withSavedProviders} from './providerSetup';
 import {useTheme} from './useTheme';
@@ -10,7 +10,7 @@ import type {ConversationFindRequest} from './components/SessionPane';
 import {WorkspaceLayout} from './components/WorkspaceLayout';
 import {WorkspaceDialog} from './components/WorkspaceDialog';
 import {WorkspaceSwitcher} from './components/WorkspaceSwitcher';
-import {useSessions} from './useSessions';
+import {useSessions,type SessionStartup} from './useSessions';
 import {sessionApprovals} from './approvalState';
 import {useWorkspaceRecovery} from './useWorkspaceRecovery';
 import {AppMenu} from './components/AppMenu';
@@ -46,6 +46,7 @@ function App() {
   const [searchConversations,setSearchConversations]=useState(false);
   const [findRequest,setFindRequest]=useState<ConversationFindRequest|null>(null);
   const [newSession,setNewSession]=useState(false);
+  const startupAttempts=useRef(new Map<string,SessionStartup>());
   const [workspaces,dispatchWorkspaces]=useReducer(workspacesReducer,initialWorkspaces);
   const [workspaceDialog,setWorkspaceDialog]=useState<'new'|'edit'|null>(null);
   const active=workspaces.entries.find(entry=>entry.id===workspaces.active)!;
@@ -70,7 +71,28 @@ function App() {
     finally{setCancellingRestore(false)}
   }
   const [settings,setSettings] = useState(false);
-  const desk = useSessions(setError);
+  const {ready,channel,providers,selected,setSelected,save,needsSetup,detected,detecting,discoveryError,discover}=useProviders(setError);
+  const [timeoutMinutes,setTimeoutMinutes]=useState(30);
+  const timeoutKey=`agentrance.promptTimeoutMinutes.${channel}`;
+  useEffect(()=>{
+    if(!channel)return;
+    let saved=30;
+    try{saved=Number(localStorage.getItem(timeoutKey)??'30')}catch{/* Use the default. */}
+    setTimeoutMinutes(Number.isInteger(saved)&&saved>=1&&saved<=1440?saved:30);
+  },[channel,timeoutKey]);
+  function chooseTimeout(minutes:number){
+    setTimeoutMinutes(minutes);
+    if(channel)try{localStorage.setItem(timeoutKey,String(minutes))}catch{setError('The response timeout applies for this run only because Agentrance could not save the preference.')}
+  }
+  const desk = useSessions(setError,timeoutMinutes);
+  function closeNewSession(){
+    const abandoned=[...startupAttempts.current.values()];
+    startupAttempts.current.clear();
+    setNewSession(false);
+    for(const attempt of abandoned){
+      if(attempt.id)void desk.close(attempt.id);
+    }
+  }
   const pendingApprovalCount=useMemo(()=>desk.sessions.reduce((count,session)=>
     count+sessionApprovals(session).length,0),[desk.sessions]);
   useEffect(()=>{
@@ -79,7 +101,6 @@ function App() {
     });
   },[pendingApprovalCount]);
   const recovery=useWorkspaceRecovery(workspaces,drafts,dispatchWorkspaces,setDrafts,desk.restore,setError);
-  const {ready,channel,providers,selected,setSelected,save,needsSetup,detected,detecting,discoveryError,discover}=useProviders(setError);
   const theme=useTheme(channel);
   const editor=useEditorPreference(channel);
   useEffect(()=>{if(needsSetup)setSettings(true)},[needsSetup]);
@@ -119,13 +140,19 @@ function App() {
         setWorkspaceDialog(null);
       }}/>}
     {newSession&&<NewSessionDialog providers={providers} selected={selected} workspaceProject={workspaceProject} projects={projects}
-      onClose={()=>setNewSession(false)} onStart={(provider,cwd)=>{
-        setNewSession(false);
-        withSavedProviders(ready,needsSetup,()=>setSettings(true),()=>{
-          setSelected(provider.id);
-          recovery.rememberProject(cwd);
-          void desk.start(providersAtProject([provider],cwd)[0],ids=>openInWorkspace(ids,cwd));
-        });
+      onClose={closeNewSession} onStart={async(provider,cwd)=>{
+        if(!withSavedProviders(ready,needsSetup,()=>setSettings(true),()=>{})){
+          closeNewSession();
+          return;
+        }
+        const key=JSON.stringify([provider.id,cwd]);
+        const attempt=startupAttempts.current.get(key)??{};
+        startupAttempts.current.set(key,attempt);
+        await desk.start(providersAtProject([provider],cwd)[0],ids=>openInWorkspace(ids,cwd),attempt);
+        startupAttempts.current.delete(key);
+        setSelected(provider.id);
+        recovery.rememberProject(cwd);
+        closeNewSession();
       }}/>}
     {comparison&&<CompareDialog providers={providers} sessions={activeSessions} projects={projects}
       initialProject={defaultProject(providers)} onClose={()=>setComparison(false)}
@@ -146,7 +173,7 @@ function App() {
       onOpen={async(provider,id,title)=>{const cwd=await desk.openProviderSession(provider,id,title,openInWorkspace);recovery.rememberProject(cwd)}}/>}
     {backup&&<BackupDialog onClose={()=>setBackup(false)} flushWorkspace={recovery.flushWorkspace} profile={backupProfile}
       onStaged={()=>setBackupProfile(profile=>({pending:true,hasPrevious:profile?.hasPrevious??false}))}/>}
-    {settings && ready && <ProviderSettings editor={editor.editor} onEditor={editor.choose} providers={providers} detected={detected} detecting={detecting} discoveryError={discoveryError} onDiscover={discover} theme={theme.preference} onTheme={theme.choose} onSave={async providers=>{await save(providers);setSettings(false)}} onClose={() => setSettings(false)}/>}
+    {settings && ready && <ProviderSettings timeoutMinutes={timeoutMinutes} onTimeoutMinutes={chooseTimeout} editor={editor.editor} onEditor={editor.choose} providers={providers} detected={detected} detecting={detecting} discoveryError={discoveryError} onDiscover={discover} theme={theme.preference} onTheme={theme.choose} onSave={async providers=>{await save(providers);setSettings(false)}} onClose={() => setSettings(false)}/>}
   </div><CloseRecoveryDialog returnFocus={recovery.closeFocus} saving={recovery.closing} error={recovery.closeError} onRetry={()=>void recovery.retryClose()} onKeepWorking={recovery.keepWorking} onQuit={()=>void recovery.quitWithoutSaving()}/></EditorPreference.Provider>;
 }
 createRoot(document.getElementById('root')!).render(<ErrorBoundary label="Agentrance"><App/></ErrorBoundary>);

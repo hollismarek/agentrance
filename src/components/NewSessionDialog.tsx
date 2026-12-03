@@ -1,11 +1,12 @@
 import React,{useEffect,useRef,useState} from 'react';
 import type {Provider} from '../types';
 import {absoluteProject} from '../projects';
+import {ProviderError} from './ProviderError';
 import {ProjectField} from './ProjectField';
 import {invoke} from '@tauri-apps/api/core';
 export function NewSessionDialog({providers,selected,workspaceProject,projects,onClose,onStart}:{
  providers:Provider[];selected:string;workspaceProject?:string;projects:string[];
- onClose:()=>void;onStart:(provider:Provider,cwd:string)=>void;
+ onClose:()=>void;onStart:(provider:Provider,cwd:string)=>void|Promise<void>;
 }){
  const [providerId,setProviderId]=useState(selected);
  const provider=providers.find(candidate=>candidate.id===providerId)??providers[0];
@@ -13,12 +14,19 @@ export function NewSessionDialog({providers,selected,workspaceProject,projects,o
  const project=customProject??workspaceProject??provider?.cwd??'';
  const canStart=!!provider&&absoluteProject(project.trim());
  const [checking,setChecking]=useState(false),[error,setError]=useState('');
+ const [connectionFailed,setConnectionFailed]=useState(false);
  const submitting=useRef(false);
  async function start(){
   if(submitting.current||!provider||!canStart)return;
   submitting.current=true;setChecking(true);setError('');
-  try{const cwd=await invoke<string>('validate_project',{path:project.trim()});onStart(provider,cwd)}
-  catch(e){setError(String(e))}finally{submitting.current=false;setChecking(false)}
+  setConnectionFailed(false);
+  let projectValidated=false;
+  try{
+   const cwd=await invoke<string>('validate_project',{path:project.trim()});
+   projectValidated=true;
+   await onStart(provider,cwd);
+  }catch(e){setError(String(e));setConnectionFailed(projectValidated)}
+  finally{submitting.current=false;setChecking(false)}
  }
  const panel=useRef<HTMLFormElement>(null);
  useEffect(()=>{const previous=document.activeElement as HTMLElement|null;panel.current?.querySelector('select')?.focus();return()=>previous?.focus()},[]);
@@ -33,13 +41,13 @@ export function NewSessionDialog({providers,selected,workspaceProject,projects,o
  }}><h2 id="new-session-title">New session</h2>
   <fieldset disabled={checking}>
    <label className="compare-mode">Provider
-    <select value={provider?.id??''} disabled={!provider} onChange={e=>{setProviderId(e.target.value);setError('')}}>
+    <select value={provider?.id??''} disabled={!provider} onChange={e=>{setProviderId(e.target.value);setError('');setConnectionFailed(false)}}>
      {providers.map(candidate=><option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
     </select>
    </label>
-   <ProjectField value={project} onChange={path=>{setCustomProject(path);setError('')}} choices={projects}/>
+   <ProjectField value={project} onChange={path=>{setCustomProject(path);setError('');setConnectionFailed(false)}} choices={projects}/>
   </fieldset>
-  {error&&<p role="alert" className="error">{error}</p>}
-  <div className="dialog-actions"><button type="button" disabled={checking} onClick={onClose}>Cancel</button><button className="primary" disabled={checking||!canStart}>{checking?'Checking project…':'Start session'}</button></div>
+  {error&&<div role="alert" className="error"><ProviderError text={error}/></div>}
+  <div className="dialog-actions"><button type="button" disabled={checking} onClick={onClose}>Cancel</button><button className="primary" disabled={checking||!canStart}>{checking?'Starting session…':connectionFailed?'Retry connection':'Start session'}</button></div>
  </form></div>;
 }

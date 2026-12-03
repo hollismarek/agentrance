@@ -9,7 +9,8 @@ import type {ActivityEvent} from './activity';
 import {approvalEventKinds,pendingApprovals} from './approvalState';
 import {mergeEvents,connectionIsLive} from './sessionEvents';
 import type {Provider, SavedSession, Session} from './types';
-export function useSessions(onError: (message:string|string[]) => void) {
+export type SessionStartup={id?:string};
+export function useSessions(onError: (message:string|string[]) => void, timeoutMinutes=30) {
   const [sessions,setSessions] = useState<Session[]>([]);
   const [past,setPast] = useState<SavedSession[]>([]);
   const [starting,setStarting] = useState(false);
@@ -61,11 +62,12 @@ export function useSessions(onError: (message:string|string[]) => void) {
     listenersReady.current.catch(e => onError(String(e)));
     return () => {subscription.then(f => f()).catch(()=>{});errors.then(f => f()).catch(()=>{});accepted.then(f=>f()).catch(()=>{})};
   },[refresh,onError]);
-  async function fresh(provider:Provider) {
+  async function fresh(provider:Provider,attempt?:SessionStartup) {
     await listenersReady.current;
     // History replay fills the startup gap; events arriving during replay are
     // buffered by session id and deduplicated using persisted sequence numbers.
-    const id = await invoke<string>('new_session',{provider});
+    const id = attempt?.id ?? await invoke<string>('new_session',{provider});
+    if(attempt)attempt.id=id;
     await loadConnected(id,provider);
     return id;
   }
@@ -95,9 +97,9 @@ export function useSessions(onError: (message:string|string[]) => void) {
     onOpened([id],cwd);
     return cwd;
   }
-  async function start(provider:Provider,onOpened:(ids:string[])=>void) {
+  async function start(provider:Provider,onOpened:(ids:string[])=>void,attempt?:SessionStartup) {
     setStarting(true);
-    try{onOpened([await fresh(provider)])}catch(e){onError(String(e))}finally{setStarting(false)}
+    try{onOpened([await fresh(provider,attempt)])}finally{setStarting(false)}
   }
   async function send(ids:string[],text:string,attachments:Attachment[]=[],labels:Record<string,string>={},errors:string[]=[],onAccepted?:(id:string)=>void,interrupt=false) {
     if (!text.trim()&&!attachments.length) return [];
@@ -110,7 +112,7 @@ export function useSessions(onError: (message:string|string[]) => void) {
       pendingAcceptance.current.set(submissionId,{id,accepted:()=>onAccepted?.(id)});
       try {
         await listenersReady.current;
-        await invoke('prompt',{id,text,attachments,submissionId,...(interrupt?{interrupt:true}:{})});
+        await invoke('prompt',{id,text,attachments,submissionId,timeoutMinutes,...(interrupt?{interrupt:true}:{})});
         accept(submissionId,id);
         return true;
       } catch(e) {
@@ -143,7 +145,7 @@ export function useSessions(onError: (message:string|string[]) => void) {
     if((!question.trim()&&!attachments.length) || !providers.length) return;
     setStarting(true);
     try {
-      const results=await Promise.allSettled(providers.map(fresh));
+      const results=await Promise.allSettled(providers.map(provider=>fresh(provider)));
       const ids=results.flatMap(r => r.status === 'fulfilled' ? [r.value] : []);
       const errors=startupErrors(results,providers);
       if(errors.length)onError([...errors]);
@@ -191,7 +193,7 @@ export function useSessions(onError: (message:string|string[]) => void) {
   async function resume(saved:SavedSession,provider:Provider) {
     if(reconnecting.current.has(saved.id))return;
     reconnecting.current.add(saved.id);
-    setSessions(a => a.map(s => s.id===saved.id ? {...s,resuming:true} : s));
+    setSessions(a => a.map(s => s.id===saved.id ? {...s,resuming:true,resumeError:undefined} : s));
     try {
       await listenersReady.current;
       await invoke('resume_session',{id:saved.id,provider});
@@ -203,7 +205,7 @@ export function useSessions(onError: (message:string|string[]) => void) {
         return {...s,items:merged,live,approvals:pendingApprovals(merged,live),canResume:true,resuming:false};
       }));
       void refresh();
-    }catch(e){onError(String(e));setSessions(a => a.map(s => s.id===saved.id ? {...s,resuming:false,live:false} : s))}
+    }catch(e){setSessions(a => a.map(s => s.id===saved.id ? {...s,resuming:false,live:false,resumeError:String(e)} : s))}
     finally{reconnecting.current.delete(saved.id)}
   }
   async function close(id:string) {
