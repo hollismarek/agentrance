@@ -44,6 +44,58 @@ test('new session selects a provider and validates the project before starting',
   assert.deepEqual(started,[[other,'/chosen project']]);assert.equal(provider.cwd,'/default');
  }finally{await act(async()=>root.unmount())}
 });
+test('a failed Kiro connection offers sign-in and keeps the connection retry available',async()=>{
+ const root=createRoot(document.getElementById('root'));
+ const kiro={...provider,executable:'/tools/kiro-cli'};
+ const signIns=[];
+ const invoke=globalThis.__projectTest.invoke;
+ globalThis.__projectTest.invoke=async(command,args)=>{
+  if(command==='sign_in_to_kiro'){signIns.push(args.provider);return;}
+  return invoke(command,args);
+ };
+ try{
+  await act(async()=>root.render(React.createElement(module.exports.NewSessionDialog,{
+   providers:[kiro],selected:kiro.id,projects:[],onClose(){},
+   onStart:async()=>{throw Error('Sign in required')},
+  })));
+  await act(async()=>document.querySelector('button.primary').click());
+  assert.equal(document.querySelector('button.primary').textContent,'Retry connection');
+  const signIn=[...document.querySelectorAll('button')].find(button=>button.textContent==='Sign in to Kiro');
+  assert.ok(signIn);
+  await act(async()=>signIn.click());
+  assert.deepEqual(signIns,[kiro]);
+  assert.match(document.querySelector('[role="status"]').textContent,/then retry the connection/);
+ }finally{await act(async()=>root.unmount())}
+});
+test('a live Kiro sign-in error offers reconnection and a later handshake hides the action',async()=>{
+ const root=createRoot(document.getElementById('root'));
+ const kiro={...provider,executable:'/tools/kiro-cli'};
+ const items=[
+  {kind:'connection_started',seq:1,data:{}},
+  {kind:'user',seq:2,data:'Review this'},
+  {kind:'error',seq:3,data:{message:'Authentication required',promptSeq:2}},
+ ];
+ let reconnects=0;
+ globalThis.__projectTest.invoke=async command=>assert.equal(command,'sign_in_to_kiro');
+ const render=(events,extra={})=>act(async()=>root.render(React.createElement(module.exports.SessionPane,{
+  session:{id:'chat',provider:'Kiro',cwd:'/project',live:true,busy:false,canResume:true,items:events,...extra},
+  signInProvider:kiro,resumeAvailable:true,onHelp(){},onAgent(){},onModel(){},onPermission(){},onCancel(){},onResume(){},
+  onReconnect(){reconnects++},
+ })));
+ const button=label=>[...document.querySelectorAll('button')].find(node=>node.textContent===label);
+ try{
+  await render(items);
+  await act(async()=>button('Sign in to Kiro').click());
+  await act(async()=>button('Retry connection').click());
+  assert.equal(reconnects,1);
+  await render([...items,{kind:'connection_started',seq:4,data:{}}]);
+  assert.equal(button('Sign in to Kiro'),undefined);
+  await render(items,{live:false,resumeError:'Could not connect to the network'});
+  assert.equal(button('Sign in to Kiro'),undefined);
+  await render(items,{live:false,resumeError:'This provider does not support continuing saved ACP conversations.'});
+  assert.ok(button('Sign in to Kiro'));
+ }finally{await act(async()=>root.unmount())}
+});
 test('native Browse selects a folder and cancellation preserves the current selection',async()=>{
  const root=createRoot(document.getElementById('root'));const options=[];
  let choice='/picked folder';

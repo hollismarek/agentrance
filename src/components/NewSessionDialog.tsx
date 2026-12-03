@@ -1,6 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import type {Provider} from '../types';
 import {absoluteProject} from '../projects';
+import {KiroSignIn,needsKiroSignIn} from './KiroSignIn';
 import {ProviderError} from './ProviderError';
 import {ProjectField} from './ProjectField';
 import {invoke} from '@tauri-apps/api/core';
@@ -48,6 +49,7 @@ export function NewSessionDialog({providers,selected,workspaceProject,projects,o
    <ProjectField value={project} onChange={path=>{setCustomProject(path);setError('');setConnectionFailed(false)}} choices={projects}/>
   </fieldset>
   {error&&<div role="alert" className="error"><ProviderError text={error}/></div>}
+  {connectionFailed&&needsKiroSignIn(error)&&<KiroSignIn key={provider?.id} provider={provider}/>}
   <div className="dialog-actions"><button type="button" disabled={checking} onClick={onClose}>Cancel</button><button className="primary" disabled={checking||!canStart}>{checking?'Starting session…':connectionFailed?'Retry connection':'Start session'}</button></div>
  </form></div>;
 }

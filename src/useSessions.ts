@@ -190,13 +190,13 @@ export function useSessions(onError: (message:string|string[]) => void, timeoutM
     setSessions(all=>[...all,...restored.filter(s=>!deleted.current.has(s.id)&&!all.some(existing=>existing.id===s.id))]);
     return restored.filter(s=>!deleted.current.has(s.id)).map(s=>s.id);
   }
-  async function resume(saved:SavedSession,provider:Provider) {
+  async function resume(saved:SavedSession,provider:Provider,replaceLive=false) {
     if(reconnecting.current.has(saved.id))return;
     reconnecting.current.add(saved.id);
     setSessions(a => a.map(s => s.id===saved.id ? {...s,resuming:true,resumeError:undefined} : s));
     try {
       await listenersReady.current;
-      await invoke('resume_session',{id:saved.id,provider});
+      await invoke('resume_session',{id:saved.id,provider,...(replaceLive?{replaceLive}: {})});
       const items=await invoke<ActivityEvent[]>('messages',{id:saved.id});
       setSessions(all=>all.map(s=>{
         if(s.id!==saved.id)return s;
@@ -205,7 +205,7 @@ export function useSessions(onError: (message:string|string[]) => void, timeoutM
         return {...s,items:merged,live,approvals:pendingApprovals(merged,live),canResume:true,resuming:false};
       }));
       void refresh();
-    }catch(e){setSessions(a => a.map(s => s.id===saved.id ? {...s,resuming:false,live:false,resumeError:String(e)} : s))}
+    }catch(e){setSessions(a => a.map(s => s.id===saved.id ? {...s,resuming:false,resumeError:String(e)} : s))}
     finally{reconnecting.current.delete(saved.id)}
   }
   async function close(id:string) {

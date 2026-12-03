@@ -131,7 +131,7 @@ pub async fn open_provider_session(
         ).optional().map_err(|e| e.to_string())?
     };
     if let Some(existing) = existing {
-        super::resume_session(app.clone(), existing.id.clone(), provider).await?;
+        super::resume_session(app.clone(), existing.id.clone(), provider, None).await?;
         return Ok(existing);
     }
 

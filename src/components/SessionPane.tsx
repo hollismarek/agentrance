@@ -1,5 +1,6 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {FindBar,useFind} from './FindBar';
+import {KiroSignIn,needsKiroSignIn} from './KiroSignIn';
 import {ProviderError} from './ProviderError';
 import {useTranscriptScroll,type TranscriptPositions} from '../useTranscriptScroll';
 import {McpServers} from './McpServers';
@@ -11,14 +12,15 @@ import {CopyButton} from './CopyButton';
 import {AnswerMarkdown} from './AnswerMarkdown';
 import type {ProjectFileLocation} from './ProjectFileView';
 import {CompactionEntry} from './CompactionEntry';
-import type {Session} from '../types';
+import type {Provider,Session} from '../types';
 import {agentSelection,agentName,modelSelection} from '../agents';
 import {AgentSelector} from './AgentSelector';
 import {chatTitle} from '../history';
 import {ErrorBoundary} from './ErrorBoundary';
 export type ConversationFindRequest={sessionId:string;query:string;turn:number};
 
-export function SessionPane({session:s, onPermission, onCancel, onResume, resumeAvailable, onAgent, onModel, onHelp, onConnectionDetails, onUsage, onOpenFile, onLoadTool, onRetryPrompt, retryBlocked, findRequest, onFindHandled, children,scrollPositions}: {
+export function SessionPane({session:s, onPermission, onCancel, onResume, resumeAvailable, onReconnect, signInProvider, onAgent, onModel, onHelp, onConnectionDetails, onUsage, onOpenFile, onLoadTool, onRetryPrompt, retryBlocked, findRequest, onFindHandled, children,scrollPositions}: {
+  signInProvider?:Provider;onReconnect?:()=>void;
   onRetryPrompt?:(prompt:RetryPrompt)=>void;retryBlocked?:boolean;
   onLoadTool?:(identifier:string)=>void;
   onOpenFile?:(location:ProjectFileLocation,project:string)=>void;
@@ -29,6 +31,14 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
   const {selection,model}=useMemo(()=>({selection:agentSelection(s.items),model:modelSelection(s.items)}),[s.items]);
   const activeAgent=agentName(selection),activeModel=agentName(model);
   const turns=useMemo(()=>conversationTurns(s.items,s.busy),[s.items,s.busy]);
+  const currentAuthError=useMemo(()=>{
+    for(let index=s.items.length-1;index>=0;index--){
+      const event=s.items[index];
+      if(event.kind==='connection_started'||event.kind==='identity')break;
+      if(event.kind==='error'&&needsKiroSignIn(typeof event.data==='string'?event.data:event.data?.message??''))return true;
+    }
+    return false;
+  },[s.items]);
   const [mcpOpen,setMcpOpen]=useState(false);
   const [finding,setFinding]=useState(false);
   const findInput=useRef<HTMLInputElement>(null);
@@ -98,6 +108,8 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
         {turn.answer.length>offset&&<div className="message delta">{offset===0&&answerHeading}<AnswerMarkdown text={turn.answer.slice(offset)} project={s.cwd} onOpenFile={onOpenFile}/></div>}
         {turn.stopReason==='cancelled'&&<p className="muted">Stopped</p>}
         {turn.errors.map((error,i)=><div className="message error" key={i}><label>Error</label><ProviderError text={error}/></div>)}
+        {!s.resumeError&&currentAuthError&&index===turns.length-1&&turn.errors.some(needsKiroSignIn)&&
+          <KiroSignIn provider={signInProvider} onReconnect={s.live&&s.canResume?onReconnect:undefined} reconnecting={s.resuming||s.busy||s.correcting||s.compacting}/>}
         {!!turn.errors.length&&turn.retryPrompt&&onRetryPrompt&&<button type="button"
           disabled={retryBlocked} title={retryBlocked?'Send or clear your current draft first':'Restore this prompt to the composer'}
           onClick={()=>onRetryPrompt(turn.retryPrompt!)}>Resend prompt</button>}
@@ -109,9 +121,9 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
           <AgentSelector label="Model" selection={model} live={s.live} busy={s.busy||!!s.correcting||!!s.compacting||!!s.resuming||!!s.changingAgent} changing={!!s.changingModel} onChange={onModel}/><button className="session-help" title="Agent and model details in Help" aria-label="Help for this conversation" onClick={onHelp}>?</button></>}/>
     </ErrorBoundary>
     {s.busy && <button disabled={!!s.correcting||!s.canCorrect} onClick={onCancel}>Stop response</button>}
-    {!s.live && <div className="resume-conversation" role="status">
-      {s.resumeError&&<ProviderError text={s.resumeError}/>}
-      {s.canResume ? <><button disabled={s.resuming || !resumeAvailable} onClick={onResume}>{s.resuming ? 'Reconnecting…' : s.resumeError ? 'Retry connection' : 'Continue conversation'}</button>
+    {(!s.live||s.resumeError) && <div className="resume-conversation" role="status">
+      {s.resumeError&&<><ProviderError text={s.resumeError}/>{(needsKiroSignIn(s.resumeError)||s.resumeError.includes("does not support continuing saved ACP conversations"))&&<KiroSignIn provider={signInProvider}/>}</>}
+      {s.canResume ? <><button disabled={s.resuming || !resumeAvailable} onClick={s.live?onReconnect:onResume}>{s.resuming ? 'Reconnecting…' : s.resumeError ? 'Retry connection' : 'Continue conversation'}</button>
         <small>{!resumeAvailable?'Original provider unavailable. Open Menu → Settings.':''}</small></> :
         <small>Saved chat only — no provider session ID was recorded.</small>}
     </div>}

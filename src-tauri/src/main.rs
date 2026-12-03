@@ -15,6 +15,7 @@ mod event_delivery;
 mod desktop_attention;
 mod backup;
 mod provider_sessions;
+mod provider_sign_in;
 mod project_brief;
 mod git_diff;
 mod project_file;
@@ -242,6 +243,7 @@ async fn resume_session(
     app: tauri::AppHandle,
     id: String,
     mut provider: Provider,
+    replace_live: Option<bool>,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
     {
@@ -272,8 +274,13 @@ async fn resume_session(
     }
     {
         let mut clients = state.clients.lock().await;
-        if clients.get(&id).is_some_and(|c| c.is_connected()) {
-            return Ok(());
+        if let Some(old) = clients.get(&id).filter(|client| client.is_connected()).cloned() {
+            if !replace_live.unwrap_or(false) {
+                return Ok(());
+            }
+            let _idle = old.turn.try_lock().map_err(|_| "Wait for the current response to finish before reconnecting")?;
+            old.shutdown();
+            event(&app, &id, "session_closed", Value::Null);
         }
         if let Some(old) = clients.remove(&id) {
             old.shutdown();
@@ -629,6 +636,7 @@ fn main() {
             project_file::read_project_file,
             project_editor::open_project_in_editor,
             external_link::open_web_link,
+            provider_sign_in::sign_in_to_kiro,
             project_file::working_file_available,
             project_browser::list_project_directory,
             history_search::search_conversations,

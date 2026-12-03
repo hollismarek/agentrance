@@ -70,6 +70,7 @@ export function WorkspaceLayout({workspaceId='default',workspace,dispatch,desk,p
       <div className="workspace-frame"><div ref={splitRef} className={`workspace ${focusedPane!==null?'single':workspace.mode} ${count>2&&focusedPane===null?'multi':''}`}>
         {paneIndices.map(p=>{
           const id=workspace.selected[p],session=desk.sessions.find(s=>s.id===id);
+          const provider=session?resumeProvider(providers,session):undefined;
           const draft=id?drafts[id]:undefined;
           const text=draft?.text??'';
           const missing=outstandingAttachments(draft);
@@ -92,7 +93,7 @@ export function WorkspaceLayout({workspaceId='default',workspace,dispatch,desk,p
               </div>
               {session&&id?<>
                 <ErrorBoundary key={id} label={`${session.provider} conversation`}>
-                  <SessionPane retryBlocked={!!(text||drafts[id]?.attachments?.length||drafts[id]?.missingAttachments?.length||fileLoading[id])}
+                  <SessionPane signInProvider={provider} retryBlocked={!!(text||drafts[id]?.attachments?.length||drafts[id]?.missingAttachments?.length||fileLoading[id])}
                     onRetryPrompt={prompt=>setDrafts(all=>{
                       const draft=all[id];
                       if(draft?.text||draft?.attachments?.length||draft?.missingAttachments?.length||fileLoading[id])return all;
@@ -100,8 +101,8 @@ export function WorkspaceLayout({workspaceId='default',workspace,dispatch,desk,p
                     })}
                     onLoadTool={session.live&&!session.busy&&!session.compacting&&!session.correcting&&!session.resuming&&!session.changingAgent&&!session.changingModel
                     ?identifier=>void desk.send([id],`Load ${identifier}.`)
-                    :undefined} onOpenFile={onOpenFile} findRequest={findRequest?.sessionId===id?findRequest:undefined} onFindHandled={onFindHandled} scrollPositions={scrollPositions.current} session={session} onHelp={()=>onHelp(id)} onConnectionDetails={()=>onHelp(id,'connection')} onUsage={()=>onHelp(id,'usage')} onModel={modelId=>void desk.setModel(id,modelId)} onAgent={agentId=>void desk.setAgent(id,agentId)} resumeAvailable={!!resumeProvider(providers,session)}
-                    onResume={()=>{const provider=resumeProvider(providers,session);if(provider)void desk.resume(session,provider)}} onPermission={async(request,option)=>{await invoke('permission',{id,request,option})}} onCancel={()=>void desk.cancel(id)}>
+                    :undefined} onOpenFile={onOpenFile} findRequest={findRequest?.sessionId===id?findRequest:undefined} onFindHandled={onFindHandled} scrollPositions={scrollPositions.current} session={session} onHelp={()=>onHelp(id)} onConnectionDetails={()=>onHelp(id,'connection')} onUsage={()=>onHelp(id,'usage')} onModel={modelId=>void desk.setModel(id,modelId)} onAgent={agentId=>void desk.setAgent(id,agentId)} resumeAvailable={!!provider} onReconnect={()=>{if(provider)void desk.resume(session,provider,true)}}
+                    onResume={()=>{if(provider)void desk.resume(session,provider)}} onPermission={async(request,option)=>{await invoke('permission',{id,request,option})}} onCancel={()=>void desk.cancel(id)}>
                     {!!missing.length&&<div className="draft-recovery">
                       <span role="status">Reattach before sending: {missing.join(', ')}.</span>{' '}
                       <button type="button" onClick={()=>setDrafts(all=>({...all,[id]:{...editDraft(all,id,all[id]?.text??'')[id],missingAttachments:[]}}))}>
