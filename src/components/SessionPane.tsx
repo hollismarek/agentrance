@@ -116,7 +116,7 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
       </section>;
     })}{(s.busy||s.correcting||s.compacting)&&<p className="muted">{s.correcting?'Stopping before sending correction…':s.compacting?'Compacting context…':'Responding…'}</p>}</div></div>
     <ErrorBoundary key={s.id} label="Activity inspector">
-      <ActivityPanel events={s.items} live={s.live} provider={s.provider} onPermission={onPermission}
+      <ActivityPanel turns={turns} events={s.items} live={s.live} provider={s.provider} onPermission={onPermission}
         agentControl={<><AgentSelector selection={selection} live={s.live} busy={s.busy||!!s.correcting||!!s.compacting||!!s.resuming||!!s.changingModel} changing={!!s.changingAgent} onChange={onAgent}/>
           <AgentSelector label="Model" selection={model} live={s.live} busy={s.busy||!!s.correcting||!!s.compacting||!!s.resuming||!!s.changingAgent} changing={!!s.changingModel} onChange={onModel}/><button className="session-help" title="Agent and model details in Help" aria-label="Help for this conversation" onClick={onHelp}>?</button></>}/>
     </ErrorBoundary>

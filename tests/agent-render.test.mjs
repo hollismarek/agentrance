@@ -222,13 +222,43 @@ test('session usage displays the latest ACP totals and distinguishes saved repor
  assert.match(active,/25 \/ 100 tokens/);
  assert.match(active,/Session cost<\/dt><dd>2 credits/);
  assert.doesNotMatch(active,/1 credits/);
- assert.match(renderUsage([handshake('active'),latest,usage(30)]),/Session cost<\/dt><dd>Unavailable/);
+ assert.doesNotMatch(renderUsage([handshake('active'),latest,usage(30)]),/Session cost/);
  assert.match(renderUsage([handshake('active'),latest,handshake('reconnected')]),/Last recorded ACP usage report/);
  assert.match(renderUsage([handshake('active'),latest],false),/Last recorded ACP usage report/);
- assert.match(renderUsage([]),/No ACP usage update has been received/);
+ assert.match(renderUsage([]),/No usage has been reported/);
  assert.match(renderFourPanes(),/Session usage…/);
 });
 
+test('last finished prompt usage is separate from context and never reuses older counts',()=>{
+ const done=usage=>({kind:'done',data:{usage}});
+ const context={kind:'session_usage',data:{used:55,size:100}};
+ const newest=renderUsage([done({inputTokens:12,outputTokens:0,totalTokens:12}),context],false);
+ assert.ok(newest.includes('Provider-reported token usage'));
+ assert.ok(newest.includes('they may cover that prompt or the whole session'));
+ assert.ok(newest.includes('Input tokens</dt><dd>12</dd>'));
+ assert.ok(newest.includes('Output tokens</dt><dd>0</dd>'));
+ assert.ok(newest.includes('55 / 100 tokens'));
+ assert.ok(!renderUsage([done({inputTokens:12}),done(null)]).includes('Input tokens'));
+});
+test('Kiro prompt credits remain separate from token counts and session cost',()=>{
+ const done=credits=>({kind:'done',data:{kiroCredits:credits}});
+ const html=renderUsage([{kind:'kiro_session_credits',data:2.5},done(0.75)]);
+ assert.ok(html.includes('Kiro session credits</dt><dd>2.5</dd>'));
+ assert.ok(html.includes('Kiro credits for last prompt</dt><dd>0.75</dd>'));
+ assert.ok(!html.includes('Input tokens'));
+ assert.ok(!html.includes('Session cost'));
+ assert.ok(renderUsage([done(0)]).includes('Kiro credits for last prompt</dt><dd>0</dd>'));
+ assert.ok(!renderUsage([done(0.75),done(null)]).includes('Kiro credits for last prompt'));
+});
+test('an account credit lookup requires a live connection that advertises it',()=>{
+ const handshake={kind:'connection_started',data:{
+  agentranceConnectionId:'current',agentCapabilities:{_meta:{kiro:{extensionMethods:['_kiro/account/getUsage']}}},
+ }};
+ assert.match(renderUsage([handshake]),/Check account credits/);
+ assert.doesNotMatch(renderUsage([handshake],false),/Check account credits/);
+ assert.match(renderUsage([{kind:'connection_started',data:{agentCapabilities:{_meta:{kiro:{extensionMethods:[]}}}}}]),/does not offer an account credit lookup/);
+ assert.doesNotMatch(renderUsage([handshake,{kind:'connection_started',data:{agentranceConnectionId:'next'}}]),/Check account credits/);
+});
 test('session usage labels only a reading older than compaction as stale',()=>{
  const handshake={kind:'connection_started',data:{agentranceConnectionId:'connection'}};
  const usage=used=>({kind:'session_usage',data:{used,size:100,agentranceConnectionId:'connection'}});

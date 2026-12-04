@@ -9,6 +9,7 @@ use tokio::{
     process::{Child, ChildStdin, Command},
     sync::{oneshot, watch, Mutex as AsyncMutex, MutexGuard},
 };
+const KIRO_ACCOUNT_USAGE: &str = "_kiro/account/getUsage";
 const DIAGNOSTIC_LIMIT: usize = 8192;
 #[derive(Default)]
 struct DiagnosticTail(std::collections::VecDeque<u8>);
@@ -26,8 +27,15 @@ impl DiagnosticTail {
         else { format!("{message}\nProvider diagnostics (stderr, last {DIAGNOSTIC_LIMIT} bytes):\n{}", text.trim()) }
     }
 }
+pub(crate) struct PromptReply {
+    pub result: Result<Value, String>,
+    pub kiro_credits: Option<f64>,
+}
+
 struct Pending {
-    tx: oneshot::Sender<Result<Value, String>>,
+    tx: oneshot::Sender<PromptReply>,
+    kiro_credits: Option<f64>,
+    kiro_execution_id: Option<String>,
     permission_activity: Option<watch::Sender<Option<tokio::time::Instant>>>,
     method: String,
     revision: u64,
@@ -119,6 +127,7 @@ fn mcp_status(params: &Value) -> Option<Value> {
 pub struct Client {
     connection_id: String,
     kiro_compact: AtomicBool,
+    kiro_account_usage: AtomicBool,
     commands: Arc<Mutex<CommandAdvertisements>>,
     mcp_status: Arc<Mutex<HashMap<String, Value>>>,
     agents: Arc<Mutex<crate::agents::State>>,
@@ -188,14 +197,79 @@ fn kiro_compaction_event(update: &Value, active: &mut Option<uuid::Uuid>) -> Opt
 fn kiro_context_report(update: &Value, connection_id: &str) -> Option<Value> {
     let meta = &update["_meta"]["kiro"];
     if meta["kind"] != "context_usage" || meta["replay"] == true { return None; }
-    let percentage = meta["usagePercentage"].as_f64().filter(|value| (0.0..=100.0).contains(value))?;
+    let percentage = [&meta["usagePercentage"], &meta["contextUsage"]["usagePercentage"]]
+        .into_iter()
+        .filter_map(Value::as_f64)
+        .find(|value| (0.0..=100.0).contains(value))?;
     Some(json!({"percentage":percentage,"agentranceConnectionId":connection_id}))
 }
 
-fn usage_report(update: &Value, connection_id: &str) -> Option<Value> {
+fn kiro_turn_credits(update: &Value) -> Option<f64> {
+    let meta = &update["_meta"]["kiro"];
+    if meta["kind"] != "turn_completion" || meta["replay"] == true {
+        return None;
+    }
+    kiro_credit_total(&meta["promptTurnSummaries"])
+}
+
+fn kiro_account_balance(data: &Value) -> Value {
+    let mut quotas = data["usageBreakdowns"].as_array().into_iter().flatten()
+        .filter(|entry| entry["resourceType"] == "CREDIT" && entry["hasLimit"] == true);
+    let quota = quotas.next().filter(|_| quotas.next().is_none());
+    let Some((used, limit)) = quota.and_then(|quota| quota["used"].as_f64().zip(quota["limit"].as_f64()))
+        .filter(|(used, limit)| used.is_finite() && *used >= 0.0 && limit.is_finite() && *limit > 0.0)
+    else {
+        return Value::Null;
+    };
+    let reset = data["billingCycleReset"].as_str().filter(|date| {
+        date.len() == 10 && date.bytes().enumerate().all(|(i, byte)| {
+            if i == 4 || i == 7 { byte == b'-' } else { byte.is_ascii_digit() }
+        })
+    });
+    json!({"used":used,"limit":limit,"remaining":(limit-used).max(0.0),"reset":reset})
+}
+
+fn kiro_session_credits(update: &Value) -> Option<f64> {
+    let meta = &update["_meta"]["kiro"];
+    if meta["kind"] != "session_usage" || meta["replay"] == true {
+        return None;
+    }
+    kiro_credit_total(&meta["credits"])
+}
+
+fn kiro_credit_total(entries: &Value) -> Option<f64> {
+    let summaries = entries.as_array()?;
+    if summaries.len() > 256 {
+        return None;
+    }
+    let mut total = None;
+    for summary in summaries {
+        if !matches!(summary["unit"].as_str(), Some("credit" | "credits")) {
+            continue;
+        }
+        let usage = summary["usage"].as_f64().filter(|n| n.is_finite() && *n >= 0.0)?;
+        total = Some(total.unwrap_or(0.0) + usage);
+    }
+    total.filter(|n: &f64| n.is_finite())
+}
+
+fn token_count(value: &Value) -> Option<u64> {
     const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
-    let used = update["used"].as_u64().filter(|n| *n <= MAX_SAFE_INTEGER)?;
-    let size = update["size"].as_u64().filter(|n| *n <= MAX_SAFE_INTEGER)?;
+    value.as_u64().filter(|n| *n <= MAX_SAFE_INTEGER)
+}
+
+pub(crate) fn prompt_usage(reply: &Value) -> Option<Value> {
+    let usage = &reply["usage"];
+    let counts: serde_json::Map<String, Value> = ["inputTokens", "outputTokens", "totalTokens"]
+        .into_iter()
+        .filter_map(|key| token_count(&usage[key]).map(|count| (key.to_owned(), json!(count))))
+        .collect();
+    (!counts.is_empty()).then_some(Value::Object(counts))
+}
+
+fn usage_report(update: &Value, connection_id: &str) -> Option<Value> {
+    let used = token_count(&update["used"])?;
+    let size = token_count(&update["size"])?;
     let cost = &update["cost"];
     let cost = cost["amount"].as_f64().zip(cost["currency"].as_str())
         .filter(|(amount, unit)| *amount >= 0.0 && !unit.trim().is_empty() && unit.len() <= 32)
@@ -275,6 +349,7 @@ impl Client {
             commands: commands.clone(),
             connection_id: connection_id.clone(),
             kiro_compact: AtomicBool::new(false),
+            kiro_account_usage: AtomicBool::new(false),
             prompt_caps:Mutex::new(Value::Null),
             agents: agents.clone(),
             replaying: replaying.clone(),
@@ -429,8 +504,27 @@ impl Client {
                                     if let Some(report) = report {
                                         emit("session_usage", report);
                                     } else if u["sessionUpdate"] == "session_info_update" {
-                                        if let Some(data) = kiro_compaction_event(u, &mut kiro_compaction) {
+                                        if let Some(credits) = kiro_session_credits(u) {
+                                            emit("kiro_session_credits", json!(credits));
+                                        } else if let Some(data) = kiro_compaction_event(u, &mut kiro_compaction) {
                                             emit("compaction", data);
+                                        } else if matches!(u["_meta"]["kiro"]["kind"].as_str(), Some("turn_start" | "turn_completion")) {
+                                            let meta = &u["_meta"]["kiro"];
+                                            if meta["replay"] != true {
+                                                let execution_id = meta["executionId"].as_str().filter(|id| !id.is_empty() && id.len() <= 256);
+                                                if let Some(prompt) = pending.lock().await.values_mut()
+                                                    .find(|request| request.method == "session/prompt")
+                                                {
+                                                    if meta["kind"] == "turn_start" {
+                                                        prompt.kiro_execution_id = execution_id.map(str::to_owned);
+                                                    } else if meta["executionId"].is_null() || execution_id.is_some_and(|id| prompt.kiro_execution_id.as_deref() == Some(id)) {
+                                                        // Older ID-less reports use Kiro's normal notification-before-reply ordering.
+                                                        if let Some(credits) = kiro_turn_credits(u) {
+                                                            prompt.kiro_credits = Some(credits);
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -506,11 +600,12 @@ impl Client {
                                 emit(kind, snapshot);
                             }
                         }
-                        let _ = request.tx.send(if v.get("error").is_some() {
+                        let result = if v.get("error").is_some() {
                             Err(v["error"].to_string())
                         } else {
                             Ok(v["result"].clone())
-                        });
+                        };
+                        let _ = request.tx.send(PromptReply { result, kiro_credits: request.kiro_credits });
                     }
                 }
             }
@@ -521,7 +616,9 @@ impl Client {
             stderr_task.abort();
             let diagnostic = diagnostics.lock().unwrap_or_else(|e| e.into_inner()).describe("Provider process exited");
             for (_, request) in pending.lock().await.drain() {
-                let _ = request.tx.send(Err(diagnostic.clone()));
+                let _ = request.tx.send(PromptReply {
+                    result: Err(diagnostic.clone()), kiro_credits: request.kiro_credits,
+                });
             }
             if !stopped.load(Ordering::SeqCst) {
                 emit("disconnected", Value::Null);
@@ -535,10 +632,22 @@ impl Client {
             "clientCapabilities":{"session":{"compaction":{}}},
             "clientInfo":{"name":"agent-desk","version":"0.1.0"}
         })).await?;
-        let supported = init["agentCapabilities"]["_meta"]["kiro"]["extensionMethods"]
-            .as_array().is_some_and(|methods| methods.iter().any(|method| method.as_str() == Some("_kiro/session/compact")));
-        self.kiro_compact.store(supported, Ordering::SeqCst);
+        let methods = init["agentCapabilities"]["_meta"]["kiro"]["extensionMethods"].as_array();
+        let supports = |name: &str| methods.is_some_and(|methods| methods.iter().any(|method| method.as_str() == Some(name)));
+        self.kiro_compact.store(supports("_kiro/session/compact"), Ordering::SeqCst);
+        self.kiro_account_usage.store(supports(KIRO_ACCOUNT_USAGE), Ordering::SeqCst);
         Ok(init)
+    }
+
+    pub(crate) async fn kiro_account_usage(&self) -> Result<Value, String> {
+        if !self.kiro_account_usage.load(Ordering::SeqCst) {
+            return Err("This connection does not advertise Kiro account usage.".into());
+        }
+        let reply = self.request_with_timeout(KIRO_ACCOUNT_USAGE, json!({}), Duration::from_secs(15)).await?;
+        if reply["success"] != true {
+            return Err("Kiro could not retrieve account usage. Check your connection and sign-in.".into());
+        }
+        Ok(kiro_account_balance(&reply["data"]))
     }
 
     pub async fn compact_kiro(&self) -> Result<(), String> {
@@ -684,7 +793,11 @@ impl Client {
         self.request_with_timeout(method, params, duration).await
     }
     async fn request_with_timeout(&self, method: &str, params: Value, duration: Duration) -> Result<Value, String> {
-        self.request_dispatched(method, params, duration, None, || {}).await
+        self.request_dispatched(method, params, duration, None, || {}).await?.result.map_err(|error| {
+            if matches!(method, "initialize" | "session/new" | "session/load" | "session/resume") && !error.contains("Provider diagnostics (stderr") {
+                self.diagnostics.lock().unwrap_or_else(|e| e.into_inner()).describe(&error)
+            } else { error }
+        })
     }
     pub async fn begin_prompt(&self, interrupt: bool) -> Result<(MutexGuard<'_, ()>, MutexGuard<'_, ()>), String> {
         let dispatch = if interrupt {
@@ -715,10 +828,10 @@ impl Client {
         let _dispatch = self.turn_dispatch.lock().await;
         self.cancel_pending_prompt().await
     }
-    pub async fn request_prompt(&self, params: Value, dispatch: MutexGuard<'_, ()>, duration: Duration, on_written: impl FnOnce()) -> Result<Value, String> {
+    pub async fn request_prompt(&self, params: Value, dispatch: MutexGuard<'_, ()>, duration: Duration, on_written: impl FnOnce()) -> Result<PromptReply, String> {
         self.request_dispatched("session/prompt", params, duration, Some(dispatch), on_written).await
     }
-    async fn request_dispatched(&self, method: &str, params: Value, duration: Duration, dispatch: Option<MutexGuard<'_, ()>>, on_written: impl FnOnce()) -> Result<Value, String> {
+    async fn request_dispatched(&self, method: &str, params: Value, duration: Duration, dispatch: Option<MutexGuard<'_, ()>>, on_written: impl FnOnce()) -> Result<PromptReply, String> {
         if !self.is_connected() { return Err(self.diagnostic_error("Provider disconnected; continue the conversation to reconnect")); }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, mut rx) = oneshot::channel();
@@ -733,6 +846,8 @@ impl Client {
             id,
             Pending {
                 tx,
+                kiro_credits: None,
+                kiro_execution_id: None,
                 permission_activity: prompt.then_some(permission_activity),
                 method: method.into(),
                 revision,
@@ -770,21 +885,24 @@ impl Client {
         } else {
             tokio::time::timeout_at(started + duration, rx).await.ok()
         };
-        self.pending.lock().await.remove(&id);
+        let pending = self.pending.lock().await.remove(&id);
         let Some(result) = result else {
+            if method == KIRO_ACCOUNT_USAGE {
+                return Err("Kiro account usage lookup timed out. Try again.".into());
+            }
             self.stop(true);
             self.permissions.lock().await.clear();
             for (_, request) in self.pending.lock().await.drain() {
-                let _ = request.tx.send(Err("Provider disconnected after timeout".into()));
+                let _ = request.tx.send(PromptReply {
+                    result: Err("Provider disconnected after timeout".into()), kiro_credits: request.kiro_credits,
+                });
             }
-            return Err(self.diagnostic_error("Provider response timed out; connection closed. Continue the conversation to reconnect."));
+            return Ok(PromptReply {
+                result: Err(self.diagnostic_error("Provider response timed out; connection closed. Continue the conversation to reconnect.")),
+                kiro_credits: pending.and_then(|request| request.kiro_credits),
+            });
         };
-        let reply = result.map_err(|_| "Provider disconnected".to_string())?;
-        reply.map_err(|error| {
-            if matches!(method, "initialize" | "session/new" | "session/load" | "session/resume") && !error.contains("Provider diagnostics (stderr") {
-                self.diagnostics.lock().unwrap_or_else(|e| e.into_inner()).describe(&error)
-            } else { error }
-        })
+        result.map_err(|_| "Provider disconnected".to_string())
     }
     pub async fn respond_permission(
         &self,
@@ -842,6 +960,40 @@ mod tests {
         panic!("Install Python 3 or set AGENTRANCE_TEST_PYTHON to its absolute executable path");
     }
     #[tokio::test]
+    async fn kiro_account_usage_requires_advertisement_and_returns_only_the_credit_balance() {
+        let script = r#"
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    if request["method"] == "initialize":
+        result = {"agentCapabilities":{"_meta":{"kiro":{"extensionMethods":["_kiro/account/getUsage"]}}}}
+    else:
+        assert request["method"] == "_kiro/account/getUsage" and request["params"] == {}
+        result = {"success": True, "data": {"billingCycleReset": "2027-01-01", "planName": "Example",
+            "usageBreakdowns":[
+                {"resourceType":"AGENTIC_REQUEST","hasLimit":True,"used":1,"limit":10},
+                {"resourceType":"CREDIT","hasLimit":True,"used":25.25,"limit":100}
+            ]}}
+    print(json.dumps({"id": request["id"], "result": result}), flush=True)
+"#;
+        let provider = Provider {
+            id: "mock".into(), name: "Mock".into(), executable: test_python(),
+            args: vec!["-u".into(), "-c".into(), script.into()], env: HashMap::new(),
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+        };
+        let client = Client::start_transport(&provider, Arc::new(|_, _| {})).await.unwrap();
+        assert!(client.kiro_account_usage().await.unwrap_err().contains("does not advertise"));
+        client.initialize().await.unwrap();
+        assert_eq!(client.kiro_account_usage().await.unwrap(), json!({
+            "used":25.25,"limit":100.0,"remaining":74.75,"reset":"2027-01-01"
+        }));
+        assert!(kiro_account_balance(&Value::Null).is_null());
+        assert_eq!(kiro_account_balance(&json!({"usageBreakdowns":[
+            {"resourceType":"CREDIT","hasLimit":true,"used":101,"limit":100}
+        ]}))["remaining"], 0.0);
+    }
+
+    #[tokio::test]
     async fn kiro_compaction_requires_advertisement_and_sends_the_session_id() {
         let script = r#"
 import json, sys
@@ -885,6 +1037,17 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn prompt_usage_keeps_only_valid_reported_counts() {
+        assert_eq!(prompt_usage(&json!({"usage":{
+            "inputTokens":1200,"outputTokens":340,"totalTokens":1540,"extra":"ignored"
+        }})), Some(json!({"inputTokens":1200,"outputTokens":340,"totalTokens":1540})));
+        assert_eq!(prompt_usage(&json!({"usage":{
+            "inputTokens":-1,"outputTokens":0,"totalTokens":9007199254740992_u64
+        }})), Some(json!({"outputTokens":0})));
+        assert_eq!(prompt_usage(&json!({"used":1200,"size":4000})), None);
+    }
+
+    #[test]
     fn kiro_context_reports_preserve_percentage_without_token_counts() {
         let mut report = json!({"_meta":{"kiro":{"kind":"context_usage","usagePercentage":7.5}}});
         assert_eq!(kiro_context_report(&report, "live"), Some(json!({"percentage":7.5,"agentranceConnectionId":"live"})));
@@ -893,6 +1056,66 @@ for line in sys.stdin:
         report["_meta"]["kiro"]["replay"] = json!(false);
         report["_meta"]["kiro"]["usagePercentage"] = json!("7.5");
         assert!(kiro_context_report(&report, "live").is_none());
+    }
+
+    #[tokio::test]
+    async fn kiro_credit_snapshots_stay_with_the_pending_prompt() {
+        let script = r#"
+import json, sys
+def send(message):
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+def usage(session, amounts, replay=False, execution=None):
+    send({"method": "session/update", "params": {"sessionId": session, "update": {
+        "sessionUpdate": "session_info_update", "_meta": {"kiro": {
+            "kind": "turn_completion", "replay": replay, "executionId": execution,
+            "promptTurnSummaries": [{"unit": "credit", "usage": amount} for amount in amounts]
+        }}
+    }}})
+def start(execution):
+    send({"method":"session/update","params":{"sessionId":"remote","update":{
+        "sessionUpdate":"session_info_update","_meta":{"kiro":{"kind":"turn_start","executionId":execution}}
+    }}})
+first = json.loads(sys.stdin.readline())
+start("first-turn")
+usage("remote", [.25], execution="first-turn")
+usage("remote", [.25, .5], execution="first-turn")
+usage("foreign", [8])
+usage("remote", [9], replay=True)
+send({"id": first["id"], "error": {"code": -32000, "message": "Prompt failed"}})
+second = json.loads(sys.stdin.readline())
+usage("remote", [4], execution="first-turn")
+start("second-turn")
+usage("remote", [5], execution="first-turn")
+send({"id": second["id"], "result": {"stopReason": "end_turn"}})
+sys.stdin.read()
+"#;
+        let provider = Provider {
+            id: "mock".into(), name: "Mock".into(), executable: test_python(),
+            args: vec!["-u".into(), "-c".into(), script.into()], env: HashMap::new(),
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+        };
+        let client = Client::start_transport(&provider, Arc::new(|_, _| {})).await.unwrap();
+        *client.remote.lock().await = "remote".into();
+        for expected in [Some(0.75), None] {
+            let (_turn, dispatch) = client.begin_prompt(false).await.unwrap();
+            let reply = client.request_prompt(
+                json!({"sessionId":"remote"}), dispatch, Duration::from_secs(5), || {},
+            ).await.unwrap();
+            assert_eq!(reply.kiro_credits, expected);
+            assert_eq!(reply.result.is_err(), expected.is_some());
+        }
+    }
+
+    #[test]
+    fn kiro_context_and_session_credits_are_read_as_separate_measurements() {
+        let context = json!({"_meta":{"kiro":{"kind":"context_usage","contextUsage":{"usagePercentage":15.5}}}});
+        assert_eq!(kiro_context_report(&context, "live"), Some(json!({"percentage":15.5,"agentranceConnectionId":"live"})));
+        let mut credits = json!({"_meta":{"kiro":{"kind":"session_usage","credits":[{"unit":"credit","usage":2.5}]}}});
+        assert_eq!(kiro_session_credits(&credits), Some(2.5));
+        assert!(kiro_context_report(&credits, "live").is_none());
+        assert!(kiro_turn_credits(&credits).is_none());
+        credits["_meta"]["kiro"]["replay"] = json!(true);
+        assert!(kiro_session_credits(&credits).is_none());
     }
 
     #[test]
@@ -959,8 +1182,8 @@ sys.stdin.read()
         let (first, second) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(original, interrupt)
         }).await.expect("both turns should complete");
-        assert_eq!(first["stopReason"], "cancelled");
-        assert_eq!(second["stopReason"], "end_turn");
+        assert_eq!(first.result.unwrap()["stopReason"], "cancelled");
+        assert_eq!(second.result.unwrap()["stopReason"], "end_turn");
     }
 
     #[tokio::test]
@@ -1132,6 +1355,37 @@ time.sleep(10)
                 .await.unwrap_err();
             assert!(error.contains("Provider response timed out"), "{error}");
         }).await.expect("An unanswered approval must not disable the next prompt timeout");
+    }
+
+    #[tokio::test]
+    async fn prompt_timeout_preserves_reported_kiro_credits() {
+        let script = r#"
+import json, sys
+init = json.loads(sys.stdin.readline())
+print(json.dumps({"id": init["id"], "result": {}}), flush=True)
+json.loads(sys.stdin.readline())
+print(json.dumps({"method":"session/update","params":{"sessionId":"remote","update":{
+  "sessionUpdate":"session_info_update","_meta":{"kiro":{
+    "kind":"turn_completion","promptTurnSummaries":[{"unit":"credit","usage":0.5}]
+  }}
+}}}), flush=True)
+sys.stdin.read()
+"#;
+        let provider = Provider {
+            id: "mock".into(), name: "Mock".into(), executable: test_python(),
+            args: vec!["-u".into(), "-c".into(), script.into()], env: HashMap::new(),
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+        };
+        let client = Client::start_transport(&provider, Arc::new(|_, _| {})).await.unwrap();
+        client.initialize().await.unwrap();
+        *client.remote.lock().await = "remote".into();
+        let (_turn, dispatch) = client.begin_prompt(false).await.unwrap();
+        let reply = client.request_prompt(
+            json!({"sessionId":"remote"}), dispatch, Duration::from_millis(500), || {},
+        ).await.unwrap();
+        assert!(reply.result.unwrap_err().contains("Provider response timed out"));
+        assert_eq!(reply.kiro_credits, Some(0.5));
+        assert!(!client.is_connected());
     }
 
     #[tokio::test]

@@ -1,8 +1,9 @@
 import type {ActivityEvent} from './activity';
+import {kiroCredits,turnUsage,type TurnUsage} from './turnUsage';
 import {contextMeasurement,type ContextMeasurement} from './contextUsage';
 export type Compaction={id:string;offset:number;status:string;summary:string;error?:string;before?:ContextMeasurement;after?:ContextMeasurement};
 export type RetryPrompt={text:string;attachmentNames:string[]};
-export type ChatTurn={key:string;question:string|null;retryPrompt?:RetryPrompt;answer:string;errors:string[];complete:boolean;stopReason?:string;compactions?:Compaction[]};
+export type ChatTurn={key:string;question:string|null;retryPrompt?:RetryPrompt;answer:string;errors:string[];complete:boolean;usage?:TurnUsage;kiroCredits?:number;stopReason?:string;compactions?:Compaction[]};
 export function conversationTurns(events:ActivityEvent[],busy=false):ChatTurn[]{
   const turns:ChatTurn[]=[];let current:ChatTurn|undefined;
   const compactions=new Map<string,Compaction>();
@@ -57,9 +58,18 @@ export function conversationTurns(events:ActivityEvent[],busy=false):ChatTurn[]{
       if(!target&&(!current||current.complete))begin(key,null);
       (target??current!).errors.push(typeof e.data==='string'?e.data:typeof e.data?.message==='string'?e.data.message:JSON.stringify(e.data));
     }else if(e.kind==='done'){
-      const reason=(e.data as {stopReason?:unknown}|null)?.stopReason;
-      if(current&&!current.complete&&typeof reason==='string')current.stopReason=reason;
-      finish();
+      const target=typeof e.data?.promptSeq==='number'
+        ? (current?.key===String(e.data.promptSeq)?current:turns.find(turn=>turn.key===String(e.data.promptSeq)))
+        : current;
+      if(target){
+        const reported=turnUsage(e.data?.usage);
+        if(reported)target.usage=reported;
+        const credits=kiroCredits(e.data?.kiroCredits);
+        if(credits!==undefined)target.kiroCredits=credits;
+        if((!target.complete||typeof e.data?.promptSeq==='number')&&typeof e.data?.stopReason==='string')
+          target.stopReason=e.data.stopReason;
+        target.complete=true;
+      }
     }else if(['disconnected','session_closed','connection_started','identity'].includes(e.kind)){
       usage=undefined;
       awaitingUsage=undefined;

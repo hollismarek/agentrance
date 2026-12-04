@@ -1,8 +1,11 @@
 import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {activityKinds, commandText, elapsed, operationOutput, reduceActivity, type ActivityEvent} from './activity';
+import type {ChatTurn} from './conversation';
+import {formatCredits,formatTokens} from './turnUsage';
 import {PermissionDetails} from './components/PermissionDetails';
 const labels: Record<string,string> = {pending:'Pending', running:'Running', awaiting:'Awaiting approval', completed:'Completed', failed:'Failed', interrupted:'No final result', declined:'Declined'};
-export function ActivityPanel({events, live, provider, onPermission, agentControl}: {
+export function ActivityPanel({events, live, provider, onPermission, agentControl, turns=[]}: {
+  turns?:ChatTurn[];
   events: ActivityEvent[]; live: boolean; provider: string; agentControl?: React.ReactNode;
   onPermission: (request: any, option: string | null) => Promise<void>;
 }) {
@@ -15,6 +18,13 @@ export function ActivityPanel({events, live, provider, onPermission, agentContro
   const [error, setError] = useState('');
   const activity = useMemo(() => events.filter(e => activityKinds.has(e?.kind)), [events]);
   const operations = useMemo(() => reduceActivity(activity, live), [activity, live]);
+  const usage = useMemo(() => {
+    let prompt = 0;
+    return turns.flatMap(turn => {
+      if(turn.question!==null)prompt++;
+      return turn.usage||turn.kiroCredits!==undefined?[{turn,prompt}]:[];
+    });
+  }, [turns]);
   const awaiting = operations.reduce((n, op) => n + op.approvals.filter(a => !a.decision && !a.expired).length, 0);
   const running = operations.filter(op => op.status === 'running').length;
   function latest(){
@@ -24,7 +34,7 @@ export function ActivityPanel({events, live, provider, onPermission, agentContro
   }
   useLayoutEffect(()=>{
     if(open&&followLatest.current)latest();
-  },[activity,open,expanded]);
+  },[activity,open,expanded,usage]);
   // Active approvals are presented outside the collapsible inspector.
   useEffect(() => {
     if (!open || !operations.some(op => op.started !== undefined && ['running','awaiting','pending'].includes(op.status))) return;
@@ -47,7 +57,7 @@ export function ActivityPanel({events, live, provider, onPermission, agentContro
       followLatest.current=body.scrollHeight-body.clientHeight-body.scrollTop<=8;
     }}>
       {error && <p role="alert" className="error">{error}</p>}
-      {!operations.length && <p className="muted">No tool activity reported yet.</p>}
+      {!operations.length&&!usage.length && <p className="muted">No activity reported yet.</p>}
       {operations.map(op => {
         const output = operationOutput(op);const command = commandText(op);
         return <details className={`operation ${op.status}`} key={op.id}>
@@ -74,6 +84,20 @@ export function ActivityPanel({events, live, provider, onPermission, agentContro
           </div>
         </details>;
       })}
+      {!!usage.length&&<details className="operation">
+        <summary><strong>Reported prompt usage</strong></summary>
+        <div className="operation-body">
+          <p className="muted">Reported token counts may cover the prompt or the whole session.</p>
+          <ul>{usage.map(({turn,prompt})=><li key={turn.key}>
+            <strong>Prompt {prompt}</strong> · {[
+              turn.kiroCredits!==undefined&&`${formatCredits(turn.kiroCredits)} Kiro credits`,
+              turn.usage?.inputTokens!==undefined&&`${formatTokens(turn.usage.inputTokens)} input tokens`,
+              turn.usage?.outputTokens!==undefined&&`${formatTokens(turn.usage.outputTokens)} output tokens`,
+              turn.usage?.totalTokens!==undefined&&`${formatTokens(turn.usage.totalTokens)} total tokens`,
+            ].filter(Boolean).join(' · ')}
+          </li>)}</ul>
+        </div>
+      </details>}
     </div>}
   </section>;
 }

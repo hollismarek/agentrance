@@ -62,7 +62,7 @@ implemented.
 - Preview PNG, JPEG, GIF, WebP, SVG, ICO, and PNG-backed ICNS images in the
   project browser or from a Git diff.
 - Open the current working file from a diff or the project browser, with syntax highlighting, line numbers and Go to line.
-- Session usage showing provider-reported context occupancy and cumulative cost.
+- Session usage showing token counts reported with prompt replies, Kiro V3 prompt credits, context occupancy, and cumulative cost when available.
 - Connection details for provider-advertised capabilities, current session
   configuration, and observed approval requests.
 - Activity inspection with reported tool input/output, elapsed time, readable

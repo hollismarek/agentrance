@@ -672,3 +672,23 @@ test('reply references open a line in the read-only viewer and fenced code copie
   ]);
  }finally{await act(async()=>root.unmount())}
 });
+
+test('prompt usage is kept in Activity instead of the transcript',async()=>{
+ const root=createRoot(document.getElementById('root'));
+ const session={id:'chat',provider:'Kiro',cwd:'/project',live:false,busy:false,items:[
+  {kind:'user',seq:1,data:'Question'},
+  {kind:'delta',seq:2,data:'Answer'},
+  {kind:'done',seq:3,data:{promptSeq:1,usage:{inputTokens:42},kiroCredits:0.5}},
+ ]};
+ try{
+  await act(async()=>root.render(React.createElement(module.exports.SessionPane,{
+   session,resumeAvailable:false,onHelp(){},onModel(){},onAgent(){},onResume(){},onPermission(){},onCancel(){},
+  })));
+  assert.doesNotMatch(document.querySelector('.chat-turn').textContent,/credits|tokens/);
+  assert.equal(document.querySelector('.activity-body'),null);
+  await act(async()=>document.querySelector('.activity-toggle').click());
+  const activity=document.querySelector('.activity-body');
+  assert.match(activity.textContent,/Reported prompt usage/);
+  assert.match(activity.textContent,/Prompt 1 · 0.5 Kiro credits · 42 input tokens/);
+ }finally{await act(async()=>root.unmount())}
+});

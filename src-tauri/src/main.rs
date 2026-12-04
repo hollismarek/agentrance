@@ -408,13 +408,17 @@ async fn prompt(app: tauri::AppHandle, id: String, text: String, attachments: Op
     // Only acknowledge after validation and successful history persistence.
     // The long-running prompt invocation itself resolves after the response.
     let remote = client.remote.lock().await.clone();
-    let result = client
+    let reply = client
         .request_prompt(json!({"sessionId":remote,"prompt":blocks}), dispatch, timeout, || {
             if let Some(submission_id) = submission_id {
                 let _ = app.emit("prompt-accepted", json!({"id":id,"submissionId":submission_id}));
             }
         })
         .await;
+    let (result, kiro_credits) = match reply {
+        Ok(reply) => (reply.result, reply.kiro_credits),
+        Err(error) => (Err(error), None),
+    };
     // Closing/reconnecting may replace this process while a prompt unwinds.
     if !app
         .state::<AppState>()
@@ -430,7 +434,8 @@ async fn prompt(app: tauri::AppHandle, id: String, text: String, attachments: Op
         event(&app, &id, "error", json!({"message":e,"promptSeq":prompt_seq}));
     }
     let stop_reason = result.as_ref().ok().and_then(|reply| reply["stopReason"].as_str());
-    event(&app, &id, "done", json!({"stopReason":stop_reason}));
+    let usage = result.as_ref().ok().and_then(acp::prompt_usage);
+    event(&app, &id, "done", json!({"stopReason":stop_reason,"promptSeq":prompt_seq,"usage":usage,"kiroCredits":kiro_credits}));
     if result.is_ok() && stop_reason != Some("cancelled") {
         desktop_attention::notify_in_background(&app, "A response is complete.");
     }
@@ -442,6 +447,13 @@ async fn mcp_servers(app: tauri::AppHandle, id: String) -> Option<Value> {
     if !client.is_connected() { return None; }
     client.mcp_servers().await
 }
+#[tauri::command]
+async fn kiro_account_usage(app: tauri::AppHandle, id: String) -> Result<Value, String> {
+    let client = app.state::<AppState>().clients.lock().await.get(&id).cloned()
+        .ok_or("Continue the conversation before checking Kiro account usage.")?;
+    client.kiro_account_usage().await
+}
+
 #[tauri::command]
 async fn compact_kiro(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let client = app.state::<AppState>().clients.lock().await.get(&id).cloned()
@@ -660,6 +672,7 @@ fn main() {
             prompt,
             compact_kiro,
             mcp_servers,
+            kiro_account_usage,
             permission,
             cancel,
             history,

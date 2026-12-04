@@ -75,3 +75,16 @@ test('a prompt failure arriving after disconnect keeps the exact text and attach
  assert.deepEqual(turns[0].retryPrompt,{text:'Read this image',attachmentNames:['diagram, final.png']});
  assert.match(turns[0].question,/Attached: diagram, final.png/);
 });
+
+test('reported usage belongs to the completed prompt even after disconnect',()=>{
+ const [first,second]=conversationTurns([
+  e('user','First',1),
+  e('disconnected',null,2),
+  e('done',{promptSeq:1,usage:{inputTokens:50,outputTokens:0}},3),
+  e('connection_started',{},4),
+  e('user','Second',5),
+  e('done',{promptSeq:5,usage:null},6),
+ ]);
+ assert.deepEqual(first.usage,{inputTokens:50,outputTokens:0});
+ assert.equal(second.usage,undefined);
+});
