@@ -156,7 +156,7 @@ test('active approvals remain actionable with Activity collapsed, but saved requ
 test('Compare exposes the attachment picker, hides an empty strip and starts disabled',()=>{
  const html=renderCompare();assert.match(html,/aria-label="Attach files"/);assert.match(html,/type="file"/);
  assert.doesNotMatch(html,/class="attachment-strip"/);assert.match(html,/sent to every provider/);
- assert.match(html,/<button class="primary" disabled="">Start new sessions<\/button>/);
+ assert.match(html,/<button class="primary" disabled="">Send to existing sessions<\/button>/);
 });
 
 test('saved agent responses render Markdown without embedding HTML or fetching images',()=>{

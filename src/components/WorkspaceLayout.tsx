@@ -18,7 +18,7 @@ import {ConversationTab} from './ConversationTab';
 const stackedPaneMinimum=360;
 const dividerSize=7;
 
-export function WorkspaceLayout({workspaceId='default',workspace,dispatch,desk,providers,drafts,setDrafts,onHelp,findRequest,onFindHandled,onOpenFile}:{
+export function WorkspaceLayout({workspaceId='default',workspace,dispatch,desk,providers,drafts,setDrafts,onHelp,findRequest,onFindHandled,onOpenFile,canMarkReplySeen,overviewJump,onOverviewJumpHandled}:{
   workspaceId?:string;
   onOpenFile?:(location:ProjectFileLocation,project:string)=>void;
   workspace:typeof initialWorkspace;
@@ -28,6 +28,8 @@ export function WorkspaceLayout({workspaceId='default',workspace,dispatch,desk,p
   drafts:Drafts;
   setDrafts:React.Dispatch<React.SetStateAction<Drafts>>;
   onHelp:(id:string,topic?:'connection'|'usage')=>void;
+  canMarkReplySeen?:boolean;
+  overviewJump?:string|null;onOverviewJumpHandled?:()=>void;
   findRequest?:ConversationFindRequest|null;onFindHandled?:()=>void;
 }) {
   const [fileLoading,setFileLoading]=useState<Record<string,number>>({});
@@ -93,7 +95,7 @@ export function WorkspaceLayout({workspaceId='default',workspace,dispatch,desk,p
               </div>
               {session&&id?<>
                 <ErrorBoundary key={id} label={`${session.provider} conversation`}>
-                  <SessionPane signInProvider={provider} retryBlocked={!!(text||drafts[id]?.attachments?.length||drafts[id]?.missingAttachments?.length||fileLoading[id])}
+                  <SessionPane onLatestSeen={canMarkReplySeen&&p===workspace.focus?()=>desk.markReplySeen(id):undefined} jumpToLatest={overviewJump===id} onJumpHandled={onOverviewJumpHandled} signInProvider={provider} retryBlocked={!!(text||drafts[id]?.attachments?.length||drafts[id]?.missingAttachments?.length||fileLoading[id])}
                     onRetryPrompt={prompt=>setDrafts(all=>{
                       const draft=all[id];
                       if(draft?.text||draft?.attachments?.length||draft?.missingAttachments?.length||fileLoading[id])return all;

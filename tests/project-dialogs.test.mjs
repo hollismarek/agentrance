@@ -148,11 +148,18 @@ test('native Browse selects a folder and cancellation preserves the current sele
   assert.equal(document.querySelector('input').value,'/picked folder');
  }finally{await act(async()=>root.unmount())}
 });
+async function chooseCompareRecipients(value){
+ const select=document.querySelector('.compare-mode select');
+ await act(async()=>{select.value=value;select.dispatchEvent(new dom.window.Event('change',{bubbles:true}))});
+}
+
 test('a missing project keeps Compare open with its prompt and attachments for correction',async()=>{
  const root=createRoot(document.getElementById('root'));const sent=[];
  globalThis.__projectTest.invoke=async()=>{throw Error('Project folder no longer exists')};
  try{
   await act(async()=>root.render(React.createElement(module.exports.CompareDialog,{providers:[provider],initialProject:'/missing',onClose(){},onCompare:(...args)=>sent.push(args)})));
+  assert.equal(document.querySelector('.compare-mode select').value,'existing');
+  await chooseCompareRecipients('all');
   await type(document.querySelector('textarea'),'Keep this review prompt');
   const input=document.querySelector('input[type="file"]');
   Object.defineProperty(input,'files',{value:[{name:'notes.txt',size:2,type:'text/plain',arrayBuffer:async()=>new TextEncoder().encode('hi').buffer}]});
@@ -173,6 +180,8 @@ test('Compare sends one explicitly chosen project with the prompt for every prov
  const root=createRoot(document.getElementById('root'));const sent=[];
  try{
   await act(async()=>root.render(React.createElement(module.exports.CompareDialog,{providers:[provider,{...provider,id:'two',cwd:'/different'}],onClose(){},onCompare:(...args)=>sent.push(args)})));
+  assert.equal(document.querySelector('.compare-mode select').value,'existing');
+  await chooseCompareRecipients('all');
   await type(document.querySelector('textarea'),'Review this repository');
   assert.equal(document.querySelector('button.primary').disabled,true);
   await type(document.querySelector('[aria-label="Project folder"]'),'/shared project');

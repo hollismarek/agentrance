@@ -48,6 +48,7 @@ implemented.
 - Light and dark palettes, following the OS by default, with manual overrides.
 - Fresh independent provider comparisons using a shared initial prompt.
 - Named workspaces with independent panes, open tabs, and default project folders.
+  Overview shows open conversations across workspaces and jumps to the selected chat.
 - Project selection for new sessions and one shared project for Compare, with
   a native folder picker, recent-folder suggestions and unchanged saved provider
   defaults. Invalid folders keep the dialog and its prompt/attachments open.

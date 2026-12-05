@@ -17,6 +17,7 @@ import {AppMenu} from './components/AppMenu';
 import {ProviderSessionsDialog} from './components/ProviderSessionsDialog';
 import {BackupDialog,type BackupProfileStatus} from './components/BackupDialog';
 import {ProviderError} from './components/ProviderError';
+import {WorkspaceOverview} from './components/WorkspaceOverview';
 import {HelpDialog,type HelpTopic} from './components/HelpDialog';
 import {Sidebar} from './components/Sidebar';
 import {CompareDialog} from './components/CompareDialog';
@@ -38,6 +39,14 @@ const GitDiffDialog=lazy(()=>import('./components/GitDiffDialog'));
 function App() {
   const [sidebarCollapsed,setSidebarCollapsed]=useState(false);
   const [drafts,setDrafts]=useState<Drafts>({});
+  const [overview,setOverview]=useState(false);
+  const [overviewJump,setOverviewJump]=useState<string|null>(null);
+  const [windowFocused,setWindowFocused]=useState(()=>document.hasFocus());
+  useEffect(()=>{
+    const focus=()=>setWindowFocused(true),blur=()=>setWindowFocused(false);
+    window.addEventListener('focus',focus);window.addEventListener('blur',blur);
+    return()=>{window.removeEventListener('focus',focus);window.removeEventListener('blur',blur)};
+  },[]);
   const [comparison,setComparison]=useState(false);
   const [gitDiff,setGitDiff]=useState(false);
   const [projectFiles,setProjectFiles]=useState(false);
@@ -122,6 +131,7 @@ function App() {
       <header><div className="workspace-heading"><WorkspaceSwitcher workspaces={workspaces} sessions={desk.sessions} disabled={!recovery.ready}
         onSwitch={id=>dispatchWorkspaces({type:'switch',id})} onCreate={()=>setWorkspaceDialog('new')} onEdit={()=>setWorkspaceDialog('edit')}/>
         {channel==='Development'&&<span className="development-badge">DEV</span>}</div><div className="header-actions">
+        <button type="button" disabled={!recovery.ready} onClick={()=>setOverview(true)}>Overview</button>
         <button disabled={!recovery.ready||desk.starting||!providers.length} onClick={()=>{withSavedProviders(ready,needsSetup,()=>setSettings(true),()=>setComparison(true))}}>Compare…</button>
         <label className="layout-label">Layout <select aria-label="Conversation layout" value={workspace.mode} onChange={e=>dispatch({type:'mode',mode:e.target.value as LayoutMode})}><option value="single">Single pane</option><option value="columns">Side by side</option><option value="rows">Stacked</option><option value="three">Three panes</option><option value="grid">Four panes (grid)</option></select></label><AppMenu onSearchConversations={recovery.ready?()=>setSearchConversations(true):undefined} onProjectFiles={recovery.ready?()=>setProjectFiles(true):undefined} onGitDiff={recovery.ready?()=>setGitDiff(true):undefined} onProviderSession={ready&&recovery.ready&&!desk.starting?()=>withSavedProviders(ready,needsSetup,()=>setSettings(true),()=>setProviderSessions(true)):undefined} onBackup={()=>setBackup(true)} settingsReady={ready} onSettings={()=>setSettings(true)} onHelp={()=>setHelp({topic:'start'})}/></div>
       </header>
@@ -130,8 +140,15 @@ function App() {
         <button disabled={cancellingRestore} onClick={()=>void cancelRestore()}>Cancel restore</button>
       </div>}
       {error && <div role="alert" className="error"><button onClick={() => setError('')}>Dismiss</button>{(typeof error==='string'?[error]:error).map((text,index)=><ProviderError key={index} text={text}/>)}</div>}
-      <WorkspaceLayout onOpenFile={openReference} findRequest={findRequest} onFindHandled={()=>setFindRequest(null)} workspaceId={active.id} workspace={workspace} dispatch={dispatch} desk={desk} providers={providers} drafts={drafts} setDrafts={setDrafts} onHelp={(id,topic)=>setHelp({topic:topic??'models',sessionId:id})}/>
+      <WorkspaceLayout canMarkReplySeen={windowFocused&&!overview} overviewJump={overviewJump} onOverviewJumpHandled={()=>setOverviewJump(null)} onOpenFile={openReference} findRequest={findRequest} onFindHandled={()=>setFindRequest(null)} workspaceId={active.id} workspace={workspace} dispatch={dispatch} desk={desk} providers={providers} drafts={drafts} setDrafts={setDrafts} onHelp={(id,topic)=>setHelp({topic:topic??'models',sessionId:id})}/>
     </main>
+    {overview&&<WorkspaceOverview workspaces={workspaces} sessions={desk.sessions} onClose={()=>setOverview(false)}
+      onOpen={(id,jumpToLatest)=>{
+        if(jumpToLatest)setOverviewJump(id);
+        desk.markReplySeen(id);
+        openInWorkspace([id]);
+        setOverview(false);
+      }}/>}
     {workspaceDialog&&<WorkspaceDialog entry={workspaceDialog==='edit'?active:undefined} entries={workspaces.entries} projects={projects}
       onDelete={()=>{dispatchWorkspaces({type:'delete',id:active.id});setWorkspaceDialog(null)}}
       onClose={()=>setWorkspaceDialog(null)} onSave={(name,project)=>{

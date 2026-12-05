@@ -46,7 +46,9 @@ export function useSessions(onError: (message:string|string[]) => void, timeoutM
         const items=mergeEvents(s.items,[e]);
         const live=['disconnected','session_closed'].includes(e.kind)?false:s.live;
         const ended=['done','disconnected','session_closed'].includes(e.kind);
-        return {...s,items,live,busy:ended?false:s.busy,canCorrect:ended?false:s.canCorrect,
+        const finishedReply=e.kind==='done'&&typeof e.data?.stopReason==='string'&&e.data.stopReason!=='cancelled';
+        const replyReady=finishedReply?true:e.kind==='user'?false:s.replyReady;
+        return {...s,items,live,replyReady,busy:ended?false:s.busy,canCorrect:ended?false:s.canCorrect,
           approvals:approvalEventKinds.has(e.kind)?pendingApprovals(items,live):s.approvals,
           identity:e.kind==='identity'?e.data:s.identity};
       }));
@@ -144,15 +146,16 @@ export function useSessions(onError: (message:string|string[]) => void, timeoutM
   async function compare(providers:Provider[],question:string,attachments:Attachment[],onOpened:(ids:string[])=>void) {
     if((!question.trim()&&!attachments.length) || !providers.length) return;
     setStarting(true);
+    let results:PromiseSettledResult<string>[];
     try {
-      const results=await Promise.allSettled(providers.map(provider=>fresh(provider)));
-      const ids=results.flatMap(r => r.status === 'fulfilled' ? [r.value] : []);
-      const errors=startupErrors(results,providers);
-      if(errors.length)onError([...errors]);
-      const labels=Object.fromEntries(results.flatMap((r,i)=>r.status==='fulfilled'?[[r.value,providers[i].name]]:[]));
-      if(ids.length)onOpened(ids);
-      await send(ids,question,attachments,labels,errors);
+      results=await Promise.allSettled(providers.map(provider=>fresh(provider)));
     } finally {setStarting(false)}
+    const ids=results.flatMap(r => r.status === 'fulfilled' ? [r.value] : []);
+    const errors=startupErrors(results,providers);
+    if(errors.length)onError([...errors]);
+    const labels=Object.fromEntries(results.flatMap((r,i)=>r.status==='fulfilled'?[[r.value,providers[i].name]]:[]));
+    if(ids.length)onOpened(ids);
+    await send(ids,question,attachments,labels,errors);
   }
   async function open(saved:SavedSession,onOpened:(ids:string[])=>void) {
     try {
@@ -237,5 +240,10 @@ export function useSessions(onError: (message:string|string[]) => void, timeoutM
     finally{switching.current.delete(id);setSessions(a=>a.map(s=>s.id===id?{...s,changingModel:false}:s))}
   }
   async function cancel(id:string) {try{await invoke('cancel',{id})}catch(e){onError(String(e))}}
-  return {sessions,past,starting,start,send,compactKiro,compare,compareExisting,open,openProviderSession,restore,close,cancel,resume,rename,remove,setAgent,setModel};
+  const markReplySeen=useCallback((id:string)=>{
+    setSessions(all=>all.some(s=>s.id===id&&s.replyReady)
+      ?all.map(s=>s.id===id?{...s,replyReady:false}:s)
+      :all);
+  },[]);
+  return {sessions,past,markReplySeen,starting,start,send,compactKiro,compare,compareExisting,open,openProviderSession,restore,close,cancel,resume,rename,remove,setAgent,setModel};
 }

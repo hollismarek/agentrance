@@ -1,4 +1,4 @@
-import React,{useEffect,useMemo,useRef,useState} from 'react';
+import React,{useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {FindBar,useFind} from './FindBar';
 import {KiroSignIn,needsKiroSignIn} from './KiroSignIn';
 import {FailedConnectionDiagnostics} from './ConnectionDiagnosticsCopy';
@@ -20,7 +20,9 @@ import {chatTitle} from '../history';
 import {ErrorBoundary} from './ErrorBoundary';
 export type ConversationFindRequest={sessionId:string;query:string;turn:number};
 
-export function SessionPane({session:s, onPermission, onCancel, onResume, resumeAvailable, onReconnect, signInProvider, onAgent, onModel, onHelp, onConnectionDetails, onUsage, onOpenFile, onLoadTool, onRetryPrompt, retryBlocked, findRequest, onFindHandled, children,scrollPositions}: {
+export function SessionPane({session:s, onPermission, onCancel, onResume, resumeAvailable, onReconnect, signInProvider, onAgent, onModel, onHelp, onConnectionDetails, onUsage, onOpenFile, onLoadTool, onRetryPrompt, retryBlocked, findRequest, onFindHandled, onLatestSeen, jumpToLatest, onJumpHandled, children,scrollPositions}: {
+  onLatestSeen?:()=>void;
+  jumpToLatest?:boolean;onJumpHandled?:()=>void;
   signInProvider?:Provider;onReconnect?:()=>void;
   onRetryPrompt?:(prompt:RetryPrompt)=>void;retryBlocked?:boolean;
   onLoadTool?:(identifier:string)=>void;
@@ -60,6 +62,13 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
   },[finding,find.active,find.query]);
   const localPositions=useRef<TranscriptPositions>(new Map());
   const scroll=useTranscriptScroll(s.id,scrollPositions??localPositions.current);
+  function markLatestSeen(){
+    if(s.replyReady&&onLatestSeen&&scroll.atLatest())onLatestSeen();
+  }
+  useLayoutEffect(markLatestSeen);
+  useLayoutEffect(()=>{
+    if(jumpToLatest){scroll.jumpToLatest();onJumpHandled?.()}
+  },[jumpToLatest]);
   return <article onKeyDown={event=>{
     if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='f'){
       event.preventDefault();setFinding(true);findInput.current?.focus();
@@ -92,7 +101,7 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
       </details>
     </div>
     {finding&&<FindBar label="Find in conversation" find={find} inputRef={findInput} onClose={()=>{setFinding(false);findButton.current?.focus()}}/>}
-    <div className="messages" ref={scroll.body} onScroll={scroll.onScroll}><div ref={scroll.content}>{turns.map((turn,index)=>{
+    <div className="messages" ref={scroll.body} onScroll={()=>{scroll.onScroll();markLatestSeen()}}><div ref={scroll.content}>{turns.map((turn,index)=>{
       const answerHeading=<div className="message-heading"><label>{s.provider}</label><div className="message-actions">
         <CopyButton text={turn.answer} label="Copy answer" disabled={!turn.complete}/>
         {turn.question!==null&&<CopyButton text={questionAndAnswer(turn,s.provider)} label="Copy Q&A" disabled={!turn.complete}/>}

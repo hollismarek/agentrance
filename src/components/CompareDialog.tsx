@@ -19,7 +19,7 @@ type Props={
   projects?:string[];
 };
 export function CompareDialog({providers,sessions=[],onClose,onCompare,onExisting,initialProject='',projects=[]}:Props){
-  const [mode,setMode]=useState<Mode>('all');
+  const [mode,setMode]=useState<Mode>('existing');
   const [providerIds,setProviderIds]=useState<string[]>([]);
   const [sessionIds,setSessionIds]=useState<string[]>([]);
   const [text,setText]=useState('');
@@ -111,9 +111,9 @@ export function CompareDialog({providers,sessions=[],onClose,onCompare,onExistin
     <fieldset disabled={checking}>
       <label className="compare-mode">Recipients
         <select value={mode} onChange={e=>{setMode(e.target.value as Mode);setSnapshot(undefined);setError('')}}>
+          <option value="existing">Existing sessions</option>
           <option value="all">New sessions for all providers</option>
           <option value="selected">New sessions for selected providers</option>
-          <option value="existing">Existing sessions</option>
         </select>
       </label>
       {mode==='all'&&<p className="muted">{providers.map(provider=>provider.name).join(', ')}</p>}

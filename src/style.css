@@ -587,3 +587,14 @@ html,body,#root{overflow:clip}
   background-position:calc(100% - 10px) center,calc(100% - 6px) center;
   background-size:4px 4px;background-repeat:no-repeat;
 }
+
+.workspace-overview ul{list-style:none;padding:0;margin:8px 0;display:grid;gap:5px}
+.workspace-overview li button{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;padding:6px 8px}
+.overview-chat{min-width:0;display:grid;gap:2px}
+.overview-chat strong,.overview-chat small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.overview-chat small,.overview-status{color:var(--muted)}
+.overview-status{flex-shrink:0;font-size:12px}
+.workspace-overview li[data-disconnected] .overview-chat{color:var(--muted)}
+.workspace-overview .overview-status[data-tone=working]{color:var(--accent-text)}
+.workspace-overview .overview-status[data-tone=approval]{color:var(--awaiting)}
+.workspace-overview .overview-status[data-tone=error]{color:var(--danger-text)}

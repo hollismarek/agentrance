@@ -563,6 +563,45 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
   assert.equal(toolPrompts[1].id,'one');
   assert.equal(toolPrompts[1].text,preview);
   assert.match(toolPrompts[1].text,/\+sample edit/);
+  await act(async()=>{
+   workspace.value='two';workspace.dispatchEvent(new window.Event('change',{bubbles:true}));
+   publish('user','Review this diff.',6);
+   publish('delta','Finished review.',7);
+   publish('done',{stopReason:'end_turn',promptSeq:6},8);
+  });
+  await click('Overview');
+  const overview=document.querySelector('.workspace-overview');
+  assert.match(overview.textContent,/First project review.*Reply ready/);
+  const disconnected=overview.querySelector('details');
+  assert.equal(disconnected.open,false);
+  assert.match(disconnected.textContent,/Second project review.*Saved history/);
+  assert.equal(disconnected.querySelector('li').dataset.disconnected,'true');
+  await act(async()=>overview.querySelector('li button').click());
+  assert.equal(workspace.value,'one');
+  assert.equal(document.querySelector('.workspace-overview'),null);
+  assert.match(document.querySelector('.messages').textContent,/Finished review/);
+  await click('Overview');
+  assert.doesNotMatch(document.querySelector('.workspace-overview').textContent,/Reply ready/);
+  await click('Close');
+  const transcript=document.querySelector('.messages');
+  Object.defineProperties(transcript,{scrollHeight:{value:1000},clientHeight:{value:200}});
+  await act(async()=>{
+   window.dispatchEvent(new window.Event('focus'));
+   transcript.scrollTop=100;transcript.dispatchEvent(new window.Event('scroll',{bubbles:true}));
+   publish('user','One more question',9);
+   publish('done',{stopReason:'end_turn',promptSeq:9},10);
+  });
+  await click('Overview');
+  assert.match(document.querySelector('.workspace-overview').textContent,/Reply ready/);
+  await click('Close');
+  await act(async()=>{
+   transcript.scrollTop=800;transcript.dispatchEvent(new window.Event('scroll',{bubbles:true}));
+  });
+  await click('Overview');
+  assert.doesNotMatch(document.querySelector('.workspace-overview').textContent,/Reply ready/);
+  await click('Close');
+
+
 
  }finally{
   await act(async()=>root.unmount());dom.window.close();
@@ -618,5 +657,33 @@ test('retrying a prompt requires matching files or an explicit skip',async()=>{
   assert.equal(send().disabled,true);
   await act(async()=>button('Continue without missing files').click());
   assert.equal(send().disabled,false);
+ });
+});
+
+test('new-session Compare releases startup controls even if a closed session has a pending reply',async()=>{
+ await withClosingFixture(async()=>{},async fixture=>{
+  const original=fixture.invoke;
+  let finish,dispatched=false;
+  const pending=new Promise(resolve=>{finish=resolve});
+  fixture.invoke=async(command,args)=>{
+   if(command==='new_session')return 'comparison';
+   if(command==='messages'&&args.id==='comparison')return [{kind:'identity',seq:1,data:{}}];
+   if(command==='prompt'){dispatched=true;return pending}
+   if(command==='close_session')return;
+   return original(command,args);
+  };
+  let comparison;
+  await act(async()=>{
+   comparison=fixture.state.desk.compare([{id:'kiro',name:'Kiro',cwd:'/project'}],'Compare this',[],()=>{});
+  });
+  try{
+   assert.equal(dispatched,true);
+   assert.equal(fixture.state.desk.starting,false);
+   await act(async()=>fixture.state.desk.close('comparison'));
+   assert.ok(!fixture.state.sessions.some(session=>session.id==='comparison'));
+   assert.equal(fixture.state.desk.starting,false);
+  }finally{
+   await act(async()=>{finish();await comparison});
+  }
  });
 });

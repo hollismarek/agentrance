@@ -24,9 +24,13 @@ export function useTranscriptScroll(id:string,positions:TranscriptPositions){
    observer.disconnect();
   };
  },[id,positions]);
+ function atLatest(){
+  const element=body.current;
+  return !!element&&element.scrollHeight-element.clientHeight-element.scrollTop<=8;
+ }
  function onScroll(){
   const element=body.current;
-  if(element)positions.set(id,{top:element.scrollTop,follow:element.scrollHeight-element.clientHeight-element.scrollTop<=8});
+  if(element)positions.set(id,{top:element.scrollTop,follow:atLatest()});
  }
  function jumpToQuestion(direction:'previous'|'next'){
   const element=body.current;
@@ -44,5 +48,11 @@ export function useTranscriptScroll(id:string,positions:TranscriptPositions){
   element.scrollTop=target;
   onScroll();
  }
- return {body,content,onScroll,jumpToQuestion};
+ function jumpToLatest(){
+  const element=body.current;
+  if(!element)return;
+  element.scrollTop=element.scrollHeight;
+  onScroll();
+ }
+ return {body,content,onScroll,atLatest,jumpToQuestion,jumpToLatest};
 }
