@@ -84,19 +84,25 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
         <button type="button" aria-label="Previous question" title="Previous question" onClick={()=>scroll.jumpToQuestion('previous')}>↑</button>
         <button type="button" aria-label="Next question" title="Next question" onClick={()=>scroll.jumpToQuestion('next')}>↓</button>
       </div>}
-      <button ref={findButton} className="session-find" type="button" aria-label="Find in conversation" aria-expanded={finding} onClick={()=>setFinding(value=>!value)}>Find</button>
+      <button ref={findButton} className="session-find" type="button" aria-label="Find in conversation" title="Find in conversation" aria-expanded={finding} onClick={()=>setFinding(value=>!value)}>
+        <svg aria-hidden="true" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m12.5 12.5 5 5"/></svg>
+      </button>
       <details className="session-details">
         <summary title="Show project, agent and model details" aria-label="Conversation details">Details</summary>
         <div className="session-details-body">
-          <button type="button" className="connection-details-button" aria-expanded={mcpOpen}
-            onClick={()=>setMcpOpen(value=>!value)}>MCP servers</button>
+          <div className="session-details-actions">
+            <button type="button" className="connection-details-button" aria-expanded={mcpOpen}
+              onClick={()=>setMcpOpen(value=>!value)}>MCP servers</button>
+            {onConnectionDetails&&<button className="connection-details-button" type="button" onClick={onConnectionDetails}>Connection details…</button>}
+            {onUsage&&<button className="connection-details-button" type="button" onClick={onUsage}>Session usage…</button>}
+          </div>
           {mcpOpen&&(s.live&&!s.resuming?<McpServers key={s.id} id={s.id} onLoadTool={onLoadTool}/>:
             <p className="muted mcp-server-status">{s.resuming?'Reconnecting to the provider…':'Continue the conversation to see live MCP status.'}</p>)}
           <div className="session-project">Project: {s.cwd}</div>
-          {activeAgent&&<div>Agent: {activeAgent}</div>}
-          {activeModel&&<div>Model: {activeModel}</div>}
-          {onConnectionDetails&&<button className="connection-details-button" type="button" onClick={onConnectionDetails}>Connection details…</button>}
-          {onUsage&&<button className="connection-details-button" type="button" onClick={onUsage}>Session usage…</button>}
+          {(activeAgent||activeModel)&&<div className="session-agent-model">
+            {activeAgent&&<div><strong>Agent</strong><span>{activeAgent}</span></div>}
+            {activeModel&&<div><strong>Model</strong><span>{activeModel}</span></div>}
+          </div>}
         </div>
       </details>
     </div>

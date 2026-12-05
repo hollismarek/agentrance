@@ -704,7 +704,7 @@ test('reply references open a line in the read-only viewer and fenced code copie
   assert.equal(calls.length,0);
   await clickButton('Web');
   await clickButton('Copy code');
-  await clickButton('Find');
+  await act(async()=>document.querySelector('.session-find').click());
   const find=document.querySelector('input[type=search]');
   find.focus();
   await act(async()=>links[0].click());

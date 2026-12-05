@@ -50,7 +50,7 @@ export function renderUsage(items,live=true){
 export function renderSession(busy=false,answer='My answer'){
  const items=session.items.filter(e=>!busy||e.kind!=='done').map(e=>e.kind==='delta'?{...e,data:answer}:e);
  const s={...session,busy,items};
- return renderToStaticMarkup(<SessionPane session={s} onHelp={()=>{}} onAgent={()=>{}} onModel={()=>{}} onPermission={async()=>{}} onCancel={()=>{}} onResume={()=>{}} resumeAvailable={true}/>);
+ return renderToStaticMarkup(<SessionPane session={s} onHelp={()=>{}} onConnectionDetails={()=>{}} onUsage={()=>{}} onAgent={()=>{}} onModel={()=>{}} onPermission={async()=>{}} onCancel={()=>{}} onResume={()=>{}} resumeAvailable={true}/>);
 }
 export function renderWorkspace(){return renderToStaticMarkup(<><Sidebar hasProviders past={[]} panes={[]} starting={false} busyIds={[]} onStart={()=>{}} onOpen={()=>{}} onRename={async()=>{}} onDelete={async()=>{}}/><AppMenu onSettings={()=>{}} onHelp={()=>{}}/><Composer text="" onText={()=>{}} onSend={()=>{}} canSend={false}/></>)}
 export function render(live=true,busy=false,changing=false){
@@ -78,8 +78,16 @@ test('agent/model descriptions now live in the central Help dialog',()=>{
 });
 test('conversation offers question, answer and Q&A copying alongside compact controls',()=>{
  const html=renderSession();assert.match(html,/aria-label="Copy question"/);assert.match(html,/aria-label="Copy answer"/);assert.match(html,/aria-label="Copy Q&amp;A"/);
+ assert.match(html,/<button[^>]*class="session-find"[^>]*aria-label="Find in conversation"[^>]*><svg aria-hidden="true"/);
  assert.match(html,/aria-label="Conversation model"/);assert.match(html,/Auto · 1.00× credits/);assert.doesNotMatch(html,/class="activity-body"/);
  const live=renderSession(true);assert.match(live,/disabled=""[^>]*aria-label="Copy answer"/);assert.match(live,/disabled=""[^>]*aria-label="Copy Q&amp;A"/);
+});
+test('conversation Details groups its actions and agent/model values into compact rows',()=>{
+ const html=renderSession();
+ const actions=html.match(/<div class="session-details-actions">([\s\S]*?)<\/div>/)?.[1]??'';
+ assert.match(actions,/MCP servers/);assert.match(actions,/Connection details…/);assert.match(actions,/Session usage…/);
+ assert.equal((actions.match(/class="connection-details-button"/g)||[]).length,3);
+ assert.match(html,/<div class="session-agent-model">[\s\S]*?<strong>Agent<\/strong>[\s\S]*?<strong>Model<\/strong>/);
 });
 test('workspace omits standing privacy/keyboard guidance and exposes a central Help menu',()=>{
  const html=renderWorkspace();assert.doesNotMatch(html,/Authentication stays|No app telemetry/);assert.doesNotMatch(html,/<small>Enter to send/);assert.match(html,/Help &amp; About/);
