@@ -27,9 +27,9 @@ test('conversation tabs restore independent reading positions and follow new res
  }
  Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true,ResizeObserver:Observer});
  const root=createRoot(document.getElementById('root')),positions=new Map();
- async function show(id,answer='Answer'){
+ async function show(id,answer='Answer',items=[{kind:'user',data:'Question'},{kind:'delta',data:answer},{kind:'done',data:null}]){
   await act(async()=>root.render(React.createElement(module.exports.SessionPane,{key:id,scrollPositions:positions,
-   session:{id,provider:'Test',cwd:'/project',live:false,busy:false,items:[{kind:'user',data:'Question'},{kind:'delta',data:answer},{kind:'done',data:null}]},
+   session:{id,provider:'Test',cwd:'/project',live:false,busy:false,items},
    onHelp(){},onModel(){},onAgent(){},onPermission:async()=>{},onCancel(){},onResume(){},resumeAvailable:false
   })));
   return document.querySelector('.messages');
@@ -53,6 +53,24 @@ test('conversation tabs restore independent reading positions and follow new res
   await act(async()=>{for(const observer of observers)if(observer.active)observer.callback()});
   assert.equal(document.querySelector('.messages').scrollTop,1600,'resize keeps the latest response in view');
   assert.equal((await show('a')).scrollTop,120,'other tabs retain their older reading positions');
+  const transcript=await show('navigation','Answer',[
+   {kind:'delta',data:'Provider greeting'},
+   ...['First','Second','Third'].flatMap(data=>[{kind:'user',data},{kind:'delta',data:'Long answer'},{kind:'done'}]),
+  ]);
+  const questions=[...transcript.querySelectorAll('[data-transcript-question]')];
+  assert.equal(questions.length,3,'only user prompts are jump targets');
+  questions.forEach((question,index)=>{
+   question.getBoundingClientRect=()=>({top:[20,460,1100][index]-transcript.scrollTop});
+  });
+  const jump=label=>act(async()=>document.querySelector(`[aria-label="${label}"]`).click());
+  await jump('Previous question');
+  assert.equal(transcript.scrollTop,1100,'from a long answer, jump to its question first');
+  await jump('Previous question');
+  assert.equal(transcript.scrollTop,460);
+  await jump('Next question');
+  assert.equal(transcript.scrollTop,1100);
+  assert.deepEqual(positions.get('navigation'),{top:1100,follow:false});
+
  }finally{
   await act(async()=>root.unmount());dom.window.close();
   keys.forEach((key,i)=>{if(old[i])Object.defineProperty(globalThis,key,old[i]);else delete globalThis[key]});

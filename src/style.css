@@ -547,7 +547,8 @@ html,body,#root{overflow:clip}
 
 .find-bar{display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:5px 8px}
 .find-bar input[type=search]{flex:1;min-width:90px;width:auto;margin:0;padding:4px 6px}
-.find-bar button,.session-find{padding:3px 7px;font-size:12px}
+.find-bar button,.session-find,.question-nav button{padding:3px 7px;font-size:12px}
+.question-nav{display:flex;gap:3px;flex-shrink:0}
 .find-bar [role=status]{font-size:12px}
 .chat-turn[data-find-active]{box-shadow:inset 3px 0 var(--accent)}
 .project-file-line mark{background:#ffcb49;color:#211500;box-shadow:0 0 0 1px #8b5c0a}

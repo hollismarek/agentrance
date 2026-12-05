@@ -2,6 +2,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import type {Provider} from '../types';
 import {absoluteProject} from '../projects';
 import {KiroSignIn,needsKiroSignIn} from './KiroSignIn';
+import {FailedConnectionDiagnostics} from './ConnectionDiagnosticsCopy';
 import {ProviderError} from './ProviderError';
 import {ProjectField} from './ProjectField';
 import {invoke} from '@tauri-apps/api/core';
@@ -16,17 +17,18 @@ export function NewSessionDialog({providers,selected,workspaceProject,projects,o
  const canStart=!!provider&&absoluteProject(project.trim());
  const [checking,setChecking]=useState(false),[error,setError]=useState('');
  const [connectionFailed,setConnectionFailed]=useState(false);
+ const [failedDirectory,setFailedDirectory]=useState('');
  const submitting=useRef(false);
  async function start(){
   if(submitting.current||!provider||!canStart)return;
   submitting.current=true;setChecking(true);setError('');
   setConnectionFailed(false);
-  let projectValidated=false;
+  let validatedDirectory:string|undefined;
   try{
    const cwd=await invoke<string>('validate_project',{path:project.trim()});
-   projectValidated=true;
+   validatedDirectory=cwd;
    await onStart(provider,cwd);
-  }catch(e){setError(String(e));setConnectionFailed(projectValidated)}
+  }catch(e){setError(String(e));setConnectionFailed(validatedDirectory!==undefined);setFailedDirectory(validatedDirectory??project.trim())}
   finally{submitting.current=false;setChecking(false)}
  }
  const panel=useRef<HTMLFormElement>(null);
@@ -49,6 +51,7 @@ export function NewSessionDialog({providers,selected,workspaceProject,projects,o
    <ProjectField value={project} onChange={path=>{setCustomProject(path);setError('');setConnectionFailed(false)}} choices={projects}/>
   </fieldset>
   {error&&<div role="alert" className="error"><ProviderError text={error}/></div>}
+  {error&&provider&&<FailedConnectionDiagnostics provider={provider} directory={failedDirectory} error={error} projectValidationFailed={!connectionFailed}/>}
   {connectionFailed&&needsKiroSignIn(error)&&<KiroSignIn key={provider?.id} provider={provider}/>}
   <div className="dialog-actions"><button type="button" disabled={checking} onClick={onClose}>Cancel</button><button className="primary" disabled={checking||!canStart}>{checking?'Starting session…':connectionFailed?'Retry connection':'Start session'}</button></div>
  </form></div>;

@@ -3,8 +3,19 @@ import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 import {createRequire} from 'node:module';
 import React,{act} from 'react';
-import {createRoot} from 'react-dom/client';
 import {JSDOM} from 'jsdom';
+
+// React DOM detects native input-event support when it first loads.
+const inputDom=new JSDOM();
+const globals=['window','document'];
+const previousGlobals=globals.map(key=>Object.getOwnPropertyDescriptor(globalThis,key));
+Object.assign(globalThis,{window:inputDom.window,document:inputDom.window.document});
+const {createRoot}=await import('react-dom/client');
+inputDom.window.close();
+globals.forEach((key,index)=>{
+ if(previousGlobals[index])Object.defineProperty(globalThis,key,previousGlobals[index]);
+ else delete globalThis[key];
+});
 
 const output=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
  import React,{useReducer,useState} from 'react';
@@ -430,6 +441,7 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
   save_workspace:null,enable_workspace_recovery_guard:null};
  const handlers=new Map(),badgeCounts=[];
  const toolPrompts=[],closedStarts=[];
+ let startedSessions=0;
  let mcpReport=[{name:'notion-ide',status:'connecting',toolCount:null}];
  const publish=(kind,data,seq)=>handlers.get('agent-event')({payload:{session:'one',kind,data,seq}});
  globalThis.__recoveryTest={
@@ -437,7 +449,11 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
   invoke:async(command,args)=>{
    if(command==='set_pending_approval_badge'){badgeCounts.push(args.count);return}
    if(command==='validate_project')return args.path;
-   if(command==='new_session')return 'partial';
+   if(command==='new_session'){startedSessions++;return 'partial'}
+   if(command==='collect_project_brief'){
+    assert.deepEqual(args,{path:'/first',includeDiff:true});
+    return {cwd:'/first',baseline:'abc',status:' M sample.txt',diff:{staged:'',unstaged:'+sample edit'}};
+   }
    if(command==='messages'&&args.id==='partial')throw Error('Temporary history read failure');
    if(command==='close_session'){closedStarts.push(args.id);return}
    if(command==='prompt'){toolPrompts.push(args);return}
@@ -523,6 +539,31 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
   assert.deepEqual(badgeCounts,[0,1]);
   await act(async()=>publish('permission_resolved',{request:1,agentranceConnectionId:'next',option:'once'},4));
   assert.deepEqual(badgeCounts,[0,1,0]);
+  await click('Close');
+  await act(async()=>{workspace.value='one';workspace.dispatchEvent(new window.Event('change',{bubbles:true}))});
+  await act(async()=>publish('done',null,5));
+  await click('Compare…');
+  const recipients=document.querySelector('.compare-mode select');
+  await act(async()=>{recipients.value='existing';recipients.dispatchEvent(new window.Event('change',{bubbles:true}))});
+  await act(async()=>document.querySelector('.compare-targets input').click());
+  const brief=document.querySelector('.compare-brief input');
+  await act(async()=>brief.click());
+  await act(async()=>document.querySelectorAll('.compare-brief input')[1].click());
+  await click('Preview brief');
+  const question=document.querySelector('[aria-label="Comparison prompt"]');
+  await act(async()=>{
+   Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set.call(question,'Review this diff.');
+   question.dispatchEvent(new window.Event('input',{bubbles:true}));
+  });
+  const preview=document.querySelector('.compare-brief-preview').value;
+  assert.ok(preview.startsWith('Review this diff.'));
+  await act(async()=>question.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true})));
+  assert.equal(startedSessions,1,'Compare did not create a new session');
+  assert.equal(toolPrompts.length,2);
+  assert.equal(toolPrompts[1].id,'one');
+  assert.equal(toolPrompts[1].text,preview);
+  assert.match(toolPrompts[1].text,/\+sample edit/);
+
  }finally{
   await act(async()=>root.unmount());dom.window.close();
   keys.forEach((key,i)=>{if(old[i])Object.defineProperty(globalThis,key,old[i]);else delete globalThis[key]});

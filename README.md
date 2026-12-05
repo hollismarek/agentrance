@@ -64,7 +64,8 @@ implemented.
 - Open the current working file from a diff or the project browser, with syntax highlighting, line numbers and Go to line.
 - Session usage showing token counts reported with prompt replies, Kiro V3 prompt credits, context occupancy, and cumulative cost when available.
 - Connection details for provider-advertised capabilities, current session
-  configuration, and observed approval requests.
+  configuration, and observed approval requests. Copy connection diagnostics for
+  a filtered launcher, capability, and MCP status report.
 - Activity inspection with reported tool input/output, elapsed time, readable
   permission cards, and an expanded reading preset.
 - Active approvals directly above the composer; historical requests cannot be approved.

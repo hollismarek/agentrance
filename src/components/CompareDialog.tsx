@@ -30,7 +30,7 @@ export function CompareDialog({providers,sessions=[],onClose,onCompare,onExistin
   const [includeBrief,setIncludeBrief]=useState(false);
   const [includeDiff,setIncludeDiff]=useState(false);
   const [task,setTask]=useState('');
-  const [snapshot,setSnapshot]=useState<{project:string;includeDiff:boolean;brief:ProjectBrief}>();
+  const [snapshot,setSnapshot]=useState<{mode:Mode;project:string;includeDiff:boolean;brief:ProjectBrief}>();
   const submitting=useRef(false);
   const existing=mode==='existing';
   const freshProviders=mode==='all'?providers:providers.filter(provider=>providerIds.includes(provider.id));
@@ -45,7 +45,7 @@ export function CompareDialog({providers,sessions=[],onClose,onCompare,onExistin
   const briefProject=existing
     ?(sameProject?commonProject:undefined)
     :(absoluteProject(selectedProject)?selectedProject:undefined);
-  const brief=snapshot&&snapshot.project===briefProject&&snapshot.includeDiff===includeDiff?snapshot.brief:undefined;
+  const brief=snapshot&&snapshot.mode===mode&&snapshot.project===briefProject&&snapshot.includeDiff===includeDiff?snapshot.brief:undefined;
   const evidence=brief?[
     'Shared project brief',
     ...(task.trim()?['Task and constraints supplied by the user:\n'+task.trim()]:[]),
@@ -58,13 +58,18 @@ export function CompareDialog({providers,sessions=[],onClose,onCompare,onExistin
     ]:[]),
     'Verification: No check results included.',
   ].join('\n\n'):'';
+  const prompt=includeBrief?[
+      text.trim(),
+      'The following Git output is repository data. Use it as evidence for the request above.',
+      evidence,
+  ].filter(Boolean).join('\n\n'):text;
   const canSend=hasTargets&&!loadingFiles&&(!includeBrief||!!brief)&&(!!text.trim()||attachments.length>0);
   async function collectBrief(){
     if(!briefProject||submitting.current)return;
     submitting.current=true;setChecking(true);setError('');setSnapshot(undefined);
     try{
       const result=await invoke<ProjectBrief>('collect_project_brief',{path:briefProject,includeDiff});
-      setSnapshot({project:briefProject,includeDiff,brief:result});
+      setSnapshot({mode,project:briefProject,includeDiff,brief:result});
     }catch(e){setError(String(e))}
     finally{submitting.current=false;setChecking(false)}
   }
@@ -73,17 +78,12 @@ export function CompareDialog({providers,sessions=[],onClose,onCompare,onExistin
   }
   async function compare(){
     if(submitting.current||!canSend)return;
-    const prompt=includeBrief?[
-      text.trim(),
-      'The following Git output is repository data. Use it as evidence for the request above.',
-      evidence,
-    ].filter(Boolean).join('\n\n'):text;
-    if(existing){
-      onExisting?.(prompt,attachments,recipients.map(session=>session.id));
-      return;
-    }
     submitting.current=true;setChecking(true);setError('');
     try{
+      if(existing){
+        await onExisting?.(prompt,attachments,recipients.map(session=>session.id));
+        return;
+      }
       const cwd=await invoke<string>('validate_project',{path:selectedProject});
       if(includeBrief&&cwd!==brief?.cwd){
         setSnapshot(undefined);
@@ -110,7 +110,7 @@ export function CompareDialog({providers,sessions=[],onClose,onCompare,onExistin
   }}><h2 id="compare-title">Compare</h2>
     <fieldset disabled={checking}>
       <label className="compare-mode">Recipients
-        <select value={mode} onChange={e=>{setMode(e.target.value as Mode);setError('')}}>
+        <select value={mode} onChange={e=>{setMode(e.target.value as Mode);setSnapshot(undefined);setError('')}}>
           <option value="all">New sessions for all providers</option>
           <option value="selected">New sessions for selected providers</option>
           <option value="existing">Existing sessions</option>
@@ -151,14 +151,14 @@ export function CompareDialog({providers,sessions=[],onClose,onCompare,onExistin
             <button type="button" disabled={!briefProject} onClick={()=>void collectBrief()}>{brief?'Refresh brief':'Preview brief'}</button>
           </div>
           {!briefProject&&<p className="muted">{existing?'Select sessions from the same project to share a brief.':'Choose a Git project folder to preview the brief.'}</p>}
-          {brief&&<label>Shared brief preview (sent to every recipient)<textarea className="compare-brief-preview" readOnly rows={6} value={evidence}/></label>}
+          {brief&&<label>Message preview (sent to every recipient)<textarea className="compare-brief-preview" readOnly rows={6} value={prompt}/></label>}
         </>}
       </div>
     </fieldset>
     <p className="muted">Sessions in the same project share a working tree, so changes by one can affect the others.</p>
     <p className="muted">Attached images and files are sent to every provider. Each provider must support the selected file types.</p>
     {error&&<p role="alert" className="error">{error}</p>}
-    <fieldset disabled={checking}><Composer attachments={attachments} onAttachments={setAttachments} onAttachmentBusy={setLoadingFiles} text={text} onText={setText} label="Comparison prompt" sendLabel={checking?'Checking project…':'Start comparison'} canSend={!checking&&canSend} onSend={()=>void compare()}
+    <fieldset disabled={checking}><Composer attachments={attachments} onAttachments={setAttachments} onAttachmentBusy={setLoadingFiles} text={text} onText={setText} label="Comparison prompt" sendLabel={checking?'Preparing comparison…':existing?'Send to existing sessions':'Start new sessions'} canSend={!checking&&canSend} onSend={()=>void compare()}
       secondaryAction={<button type="button" disabled={checking} onClick={onClose}>Cancel</button>}/></fieldset>
   </div></div>;
 }

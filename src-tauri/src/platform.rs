@@ -29,6 +29,17 @@ pub(crate) fn runnable(path: &Path) -> bool {
     }
 }
 
+pub(crate) fn provider_command(provider: &Provider, executable: &Path, resolved: bool) -> (std::process::Command, bool) {
+    let runtime_path = resolved.then(|| crate::discovery::provider_runtime_path(provider, executable)).flatten();
+    let mut command = std::process::Command::new(executable);
+    let node_fallback = runtime_path.is_some();
+    if let Some(path) = runtime_path {
+        command.env("PATH", path);
+    }
+    command.args(&provider.args).envs(&provider.env).current_dir(&provider.cwd);
+    (command, node_fallback)
+}
+
 pub fn provider_executable(provider: &Provider) -> Result<PathBuf, String> {
     let configured = Path::new(&provider.executable);
     let resolved = if configured.is_absolute() {

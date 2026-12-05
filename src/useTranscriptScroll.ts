@@ -24,7 +24,25 @@ export function useTranscriptScroll(id:string,positions:TranscriptPositions){
    observer.disconnect();
   };
  },[id,positions]);
- return {body,content,onScroll:()=>{
-  const element=body.current;if(element)positions.set(id,{top:element.scrollTop,follow:element.scrollHeight-element.clientHeight-element.scrollTop<=8});
- }};
+ function onScroll(){
+  const element=body.current;
+  if(element)positions.set(id,{top:element.scrollTop,follow:element.scrollHeight-element.clientHeight-element.scrollTop<=8});
+ }
+ function jumpToQuestion(direction:'previous'|'next'){
+  const element=body.current;
+  if(!element||!content.current)return;
+  const current=element.scrollTop;
+  const viewportTop=element.getBoundingClientRect().top+element.clientTop;
+  const maximum=Math.max(0,element.scrollHeight-element.clientHeight);
+  let target:number|undefined;
+  for(const question of Array.from(content.current.querySelectorAll('[data-transcript-question]'))){
+   const top=Math.min(maximum,Math.max(0,current+question.getBoundingClientRect().top-viewportTop));
+   if(direction==='next'&&top>current+2){target=top;break}
+   if(direction==='previous'&&top<current-2)target=top;
+  }
+  if(target===undefined)return;
+  element.scrollTop=target;
+  onScroll();
+ }
+ return {body,content,onScroll,jumpToQuestion};
 }

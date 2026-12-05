@@ -11,7 +11,7 @@ const old=keys.map(key=>Object.getOwnPropertyDescriptor(globalThis,key));
 Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true,ResizeObserver:class{observe(){}disconnect(){}}});
 const {createRoot}=await import('react-dom/client');
 test.after(()=>{dom.window.close();keys.forEach((key,i)=>{if(old[i])Object.defineProperty(globalThis,key,old[i]);else delete globalThis[key]})});
-const out=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`export {ProviderSessionsDialog} from './src/components/ProviderSessionsDialog';export {BackupDialog} from './src/components/BackupDialog';export {NewSessionDialog} from './src/components/NewSessionDialog';export {CompareDialog} from './src/components/CompareDialog';export {WorkspaceDialog} from './src/components/WorkspaceDialog';export {highlightSource} from './src/sourceHighlight';export {default as ConversationSearchDialog} from './src/components/ConversationSearchDialog';export {SessionPane} from './src/components/SessionPane';export {default as ReferencedFileDialog} from './src/components/ReferencedFileDialog';export {EditorPreference} from './src/useEditorPreference';export {default as ProjectBrowserDialog} from './src/components/ProjectBrowserDialog';export {default as GitDiffDialog} from './src/components/GitDiffDialog';`},bundle:true,platform:'node',format:'cjs',external:['react'],write:false,plugins:[{name:'fake-tauri',setup(build){
+const out=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`export {ConnectionDetails} from './src/components/ConnectionDetails';export {ProviderSessionsDialog} from './src/components/ProviderSessionsDialog';export {BackupDialog} from './src/components/BackupDialog';export {NewSessionDialog} from './src/components/NewSessionDialog';export {CompareDialog} from './src/components/CompareDialog';export {WorkspaceDialog} from './src/components/WorkspaceDialog';export {highlightSource} from './src/sourceHighlight';export {default as ConversationSearchDialog} from './src/components/ConversationSearchDialog';export {SessionPane} from './src/components/SessionPane';export {default as ReferencedFileDialog} from './src/components/ReferencedFileDialog';export {EditorPreference} from './src/useEditorPreference';export {default as ProjectBrowserDialog} from './src/components/ProjectBrowserDialog';export {default as GitDiffDialog} from './src/components/GitDiffDialog';`},bundle:true,platform:'node',format:'cjs',external:['react'],write:false,plugins:[{name:'fake-tauri',setup(build){
  build.onResolve({filter:/^@tauri-apps\//},args=>({path:args.path,namespace:'fake-tauri'}));
  build.onLoad({filter:/.*/,namespace:'fake-tauri'},()=>({contents:`export const invoke=(...args)=>globalThis.__projectTest.invoke(...args);export const listen=async()=>()=>{};export const open=(...args)=>globalThis.__projectTest.open(...args);export const save=(...args)=>globalThis.__projectTest.save(...args);`}));
 }}]});
@@ -47,24 +47,62 @@ test('new session selects a provider and validates the project before starting',
 test('a failed Kiro connection offers sign-in and keeps the connection retry available',async()=>{
  const root=createRoot(document.getElementById('root'));
  const kiro={...provider,executable:'/tools/kiro-cli'};
- const signIns=[];
+ const signIns=[];let copied;
+ let startError='Sign in required. Private error detail';
  const invoke=globalThis.__projectTest.invoke;
  globalThis.__projectTest.invoke=async(command,args)=>{
   if(command==='sign_in_to_kiro'){signIns.push(args.provider);return;}
+  if(command==='failed_connection_diagnostics'){
+   assert.deepEqual(args,{provider:{...kiro,cwd:'/default'}});
+   return {app:{version:'0.1.0',channel:'Development'},launcher:{executableResolved:false}};
+  }
+  if(command==='copy_text'){copied=args.text;return}
   return invoke(command,args);
  };
  try{
   await act(async()=>root.render(React.createElement(module.exports.NewSessionDialog,{
    providers:[kiro],selected:kiro.id,projects:[],onClose(){},
-   onStart:async()=>{throw Error('Sign in required')},
+   onStart:async()=>{throw Error(startError)},
   })));
   await act(async()=>document.querySelector('button.primary').click());
   assert.equal(document.querySelector('button.primary').textContent,'Retry connection');
+  await act(async()=>document.querySelector('[aria-label="Copy connection diagnostics"]').click());
+  assert.equal(JSON.parse(copied).launcher.executableResolved,false);
+  assert.equal(JSON.parse(copied).failureReason,'Provider sign-in required or expired');
+  assert.doesNotMatch(copied,/Private error detail/);
+  globalThis.__projectTest.invoke=async(command,args)=>{
+   if(command==='validate_project')throw Error('Private validation detail');
+   if(command==='copy_text'){copied=args.text;return}
+   assert.equal(command,'failed_connection_diagnostics');
+   return {launcherSnapshot:'Launch settings checked at copy time'};
+  };
+  await act(async()=>document.querySelector('button.primary').click());
+  await act(async()=>document.querySelector('[aria-label="Copy connection diagnostics"]').click());
+  assert.equal(JSON.parse(copied).connection,'Project validation failed');
+  assert.doesNotMatch(copied,/Private validation detail/);
+  // Restore the original failure to verify the sign-in action below.
+  globalThis.__projectTest.invoke=async(command,args)=>{
+   if(command==='sign_in_to_kiro'){signIns.push(args.provider);return}
+   return invoke(command,args);
+  };
+  await act(async()=>document.querySelector('button.primary').click());
   const signIn=[...document.querySelectorAll('button')].find(button=>button.textContent==='Sign in to Kiro');
   assert.ok(signIn);
   await act(async()=>signIn.click());
   assert.deepEqual(signIns,[kiro]);
-  assert.match(document.querySelector('[role="status"]').textContent,/then retry the connection/);
+  assert.match(document.querySelector('.provider-sign-in [role="status"]').textContent,/then retry the connection/);
+  startError='Provider response timed out; connection closed.\nProvider diagnostics (stderr, last 8192 bytes):\nLogin required. The selected folder is missing or invalid. Private stderr.';
+  const signInInvoke=globalThis.__projectTest.invoke;
+  globalThis.__projectTest.invoke=async(command,args)=>{
+   if(command==='failed_connection_diagnostics')return {launcher:{}};
+   if(command==='copy_text'){copied=args.text;return}
+   return signInInvoke(command,args);
+  };
+  await act(async()=>document.querySelector('button.primary').click());
+  await act(async()=>document.querySelector('[aria-label="Copy connection diagnostics"]').click());
+  assert.equal(JSON.parse(copied).failureReason,'Provider connection timed out');
+  assert.doesNotMatch(copied,/Private stderr/);
+
  }finally{await act(async()=>root.unmount())}
 });
 test('a live Kiro sign-in error offers reconnection and a later handshake hides the action',async()=>{
@@ -293,7 +331,7 @@ test('Compare sends the previewed evidence only to selected sessions in the same
  const click=element=>act(async()=>element.click());
  try{
   await act(async()=>root.render(React.createElement(module.exports.CompareDialog,{
-   providers:[provider],sessions,onClose(){},onCompare(){},onExisting:(...args)=>sent.push(args),
+   providers:[provider],sessions,onClose(){},onCompare(){assert.fail('Existing-session comparison must not start new sessions')},onExisting:(...args)=>sent.push(args),
   })));
   const mode=document.querySelector('.compare-mode select');
   await act(async()=>{mode.value='existing';mode.dispatchEvent(new dom.window.Event('change',{bubbles:true}))});
@@ -313,15 +351,19 @@ test('Compare sends the previewed evidence only to selected sessions in the same
   assert.match(evidence,/Preserve the existing settings/);
   assert.match(evidence,/Git baseline: abc123/);
   assert.match(evidence,/ M file.txt/);
-  await click(send);
-  assert.deepEqual(sent.map(args=>args[2]),[['one','two']]);
-  assert.ok(sent[0][0].endsWith(evidence));
   await click(document.querySelectorAll('.compare-brief input')[1]);
   assert.equal(send.disabled,true);
   await click(preview());
   const patchEvidence=document.querySelector('.compare-brief-preview').value;
   assert.match(patchEvidence,/Staged diff against baseline:\n\+staged edit/);
   assert.match(patchEvidence,/Unstaged diff against index:\n\+restored line/);
+  assert.equal(send.textContent,'Send to existing sessions');
+  const question=document.querySelector('[aria-label="Comparison prompt"]');
+  const enter=()=>question.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+  await act(async()=>{enter();enter()});
+  assert.deepEqual(sent.map(args=>args[2]),[['one','two']]);
+  assert.ok(sent[0][0].startsWith('Review this change independently'));
+  assert.equal(sent[0][0],patchEvidence);
  }finally{await act(async()=>root.unmount())}
 });
 
@@ -690,5 +732,31 @@ test('prompt usage is kept in Activity instead of the transcript',async()=>{
   const activity=document.querySelector('.activity-body');
   assert.match(activity.textContent,/Reported prompt usage/);
   assert.match(activity.textContent,/Prompt 1 · 0.5 Kiro credits · 42 input tokens/);
+ }finally{await act(async()=>root.unmount())}
+});
+
+test('copy connection diagnostics includes the live snapshot and omits raw capability metadata',async()=>{
+ const root=createRoot(document.getElementById('root'));
+ const session={id:'chat',provider:'Antigravity',cwd:'/project',live:true,busy:false,items:[{
+  kind:'identity',data:{protocolVersion:1,agentranceConnectionId:'connection',
+   agentCapabilities:{mcpCapabilities:{http:true},_meta:{privateValue:'secret metadata'}}},
+ }]};
+ let copied;
+ globalThis.__projectTest.invoke=async(command,args)=>{
+  if(command==='copy_text'){copied=args.text;return}
+  assert.equal(command,'connection_diagnostics');
+  assert.deepEqual(args,{id:'chat',connectionId:'connection'});
+  return {app:{version:'0.1.0',channel:'Development'},launch:{executable:'/tools/agy',arguments:['acp'],directory:'/project'},
+   mcp:[{name:'example',status:'connected',toolCount:2}]};
+ };
+ try{
+  await act(async()=>root.render(React.createElement(module.exports.ConnectionDetails,{session})));
+  await act(async()=>document.querySelector('[aria-label="Copy connection diagnostics"]').click());
+  const report=JSON.parse(copied);
+  assert.equal(report.app.channel,'Development');
+  assert.equal(report.launcher.executable,'/tools/agy');
+  assert.equal(report.capabilities['MCP over HTTP'],true);
+  assert.equal(report.providerReportedMcp[0].status,'connected');
+  assert.doesNotMatch(copied,/secret metadata/);
  }finally{await act(async()=>root.unmount())}
 });

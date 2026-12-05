@@ -1,4 +1,6 @@
 import React from 'react';
+import {invoke} from '@tauri-apps/api/core';
+import {ConnectionDiagnosticsCopy} from './ConnectionDiagnosticsCopy';
 import {connectionDetails} from '../connectionDetails';
 import {agentSelection,modelSelection} from '../agents';
 import type {Session} from '../types';
@@ -6,6 +8,7 @@ import {SelectionDetails} from './SelectionDetails';
 
 export function ConnectionDetails({session}:{session:Session}){
  const report=connectionDetails(session.items);
+ const live=session.live&&!session.resuming;
  const state=report.available?'Not advertised':'Unavailable';
  const rows=[
   ['Resume without replay',report.resume,'Used by Continue when advertised'],
@@ -17,7 +20,25 @@ export function ConnectionDetails({session}:{session:Session}){
   ['MCP over HTTP',report.mcpHttp,'Agentrance supplies no MCP servers'],
   ['MCP over SSE',report.mcpSse,'Agentrance supplies no MCP servers'],
  ] as const;
+ async function diagnostics(){
+  const snapshot=await invoke<{app:unknown;launch?:unknown;mcp?:unknown}>('connection_diagnostics',{
+   id:session.id,connectionId:live?report.connectionId:null,
+  });
+  return JSON.stringify({
+   app:snapshot.app,
+   provider:report.providerName??session.provider,
+   providerVersion:report.providerVersion,
+   connection:snapshot.launch?'Live':report.available?'Last recorded':'No recorded handshake',
+   projectDirectory:session.cwd,
+   acpVersion:report.protocolVersion,
+   capabilities:report.available?Object.fromEntries(rows.map(([label,advertised])=>[label,advertised])):null,
+   approvalRequestObserved:report.permissionRequested,
+   launcher:snapshot?.launch??null,
+   providerReportedMcp:snapshot?.mcp??null,
+  },null,2);
+ }
  return <section className="connection-inspector">
+  <ConnectionDiagnosticsCopy key={`${session.id}:${live?report.connectionId??'':'saved'}`} text={diagnostics}/>
   <p>{report.available?(session.live&&!session.resuming?'Current ACP connection':'Last recorded ACP connection'):'No ACP handshake was saved for this conversation.'}</p>
   <dl className="connection-fields">
    <dt>Provider</dt><dd>{report.providerName??session.provider}{report.providerVersion&&` · ${report.providerVersion}`}</dd>

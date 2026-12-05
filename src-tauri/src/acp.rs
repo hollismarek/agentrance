@@ -125,6 +125,7 @@ fn mcp_status(params: &Value) -> Option<Value> {
 }
 
 pub struct Client {
+    pub(crate) launch_diagnostics: Value,
     connection_id: String,
     kiro_compact: AtomicBool,
     kiro_account_usage: AtomicBool,
@@ -292,17 +293,12 @@ impl Client {
     }
     pub(crate) async fn start_transport(p: &Provider, emit: EventSink) -> Result<Arc<Self>, String> {
         let executable=platform::provider_executable(p)?;
-        let runtime_path = discovery::provider_runtime_path(p, &executable);
-        let mut command=Command::new(executable);
-        if let Some(path) = runtime_path {
-            command.env("PATH", path);
-        }
+        let (command, node_fallback) = platform::provider_command(p, &executable, true);
+        let launch_diagnostics = crate::connection_diagnostics::launch(&command, node_fallback);
+        let mut command = Command::from(command);
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW; stdio remains piped.
         let mut child = command
-            .args(&p.args)
-            .envs(&p.env)
-            .current_dir(&p.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -345,6 +341,7 @@ impl Client {
         let commands = Arc::new(Mutex::new(CommandAdvertisements::default()));
         let mcp_snapshots = Arc::new(Mutex::new(HashMap::new()));
         let client = Arc::new(Self {
+            launch_diagnostics,
             mcp_status: mcp_snapshots.clone(),
             commands: commands.clone(),
             connection_id: connection_id.clone(),
@@ -669,6 +666,7 @@ impl Client {
         handshake["agentranceConnectionId"] = json!(self.connection_id);
         handshake
     }
+    pub(crate) fn connection_id(&self) -> &str { &self.connection_id }
     pub fn is_connected(&self) -> bool {
         self.connected.load(Ordering::SeqCst) && !self.stopped.load(Ordering::SeqCst)
     }

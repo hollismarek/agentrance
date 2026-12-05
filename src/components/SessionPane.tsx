@@ -1,6 +1,7 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {FindBar,useFind} from './FindBar';
 import {KiroSignIn,needsKiroSignIn} from './KiroSignIn';
+import {FailedConnectionDiagnostics} from './ConnectionDiagnosticsCopy';
 import {ProviderError} from './ProviderError';
 import {useTranscriptScroll,type TranscriptPositions} from '../useTranscriptScroll';
 import {McpServers} from './McpServers';
@@ -70,6 +71,10 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
         <small className="session-provider" title={s.provider}>{s.provider}</small>
         <small className="session-connection">{s.resuming ? 'Reconnecting…' : s.live ? 'Connected' : 'Saved history'}</small>
       </div>
+      {turns.some(turn=>turn.question!==null)&&<div className="question-nav" role="group" aria-label="Jump between questions">
+        <button type="button" aria-label="Previous question" title="Previous question" onClick={()=>scroll.jumpToQuestion('previous')}>↑</button>
+        <button type="button" aria-label="Next question" title="Next question" onClick={()=>scroll.jumpToQuestion('next')}>↓</button>
+      </div>}
       <button ref={findButton} className="session-find" type="button" aria-label="Find in conversation" aria-expanded={finding} onClick={()=>setFinding(value=>!value)}>Find</button>
       <details className="session-details">
         <summary title="Show project, agent and model details" aria-label="Conversation details">Details</summary>
@@ -103,7 +108,7 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
         </React.Fragment>;
       });
       return <section className="chat-turn" key={turn.key} data-find-active={finding&&find.active===index||undefined} ref={finding&&find.active===index?foundTurn:undefined}>
-        {turn.question!==null&&<div className="message user"><div className="message-heading"><label>You</label><CopyButton text={turn.question} label="Copy question"/></div><div>{turn.question}</div></div>}
+        {turn.question!==null&&<div className="message user" data-transcript-question><div className="message-heading"><label>You</label><CopyButton text={turn.question} label="Copy question"/></div><div>{turn.question}</div></div>}
         {ordered}
         {turn.answer.length>offset&&<div className="message delta">{offset===0&&answerHeading}<AnswerMarkdown text={turn.answer.slice(offset)} project={s.cwd} onOpenFile={onOpenFile}/></div>}
         {turn.stopReason==='cancelled'&&<p className="muted">Stopped</p>}
@@ -122,7 +127,8 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
     </ErrorBoundary>
     {s.busy && <button disabled={!!s.correcting||!s.canCorrect} onClick={onCancel}>Stop response</button>}
     {(!s.live||s.resumeError) && <div className="resume-conversation" role="status">
-      {s.resumeError&&<><ProviderError text={s.resumeError}/>{(needsKiroSignIn(s.resumeError)||s.resumeError.includes("does not support continuing saved ACP conversations"))&&<KiroSignIn provider={signInProvider}/>}</>}
+      {s.resumeError&&<><ProviderError text={s.resumeError}/>{signInProvider&&<FailedConnectionDiagnostics provider={signInProvider} directory={s.cwd} error={s.resumeError}/>}
+       {(needsKiroSignIn(s.resumeError)||s.resumeError.includes("does not support continuing saved ACP conversations"))&&<KiroSignIn provider={signInProvider}/>}</>}
       {s.canResume ? <><button disabled={s.resuming || !resumeAvailable} onClick={s.live?onReconnect:onResume}>{s.resuming ? 'Reconnecting…' : s.resumeError ? 'Retry connection' : 'Continue conversation'}</button>
         <small>{!resumeAvailable?'Original provider unavailable. Open Menu → Settings.':''}</small></> :
         <small>Saved chat only — no provider session ID was recorded.</small>}

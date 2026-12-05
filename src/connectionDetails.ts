@@ -42,6 +42,7 @@ export function connectionDetails(events:ActivityEvent[]){
  const extensions=[...new Set([...Object.keys(record(handshake._meta)),...Object.keys(record(capabilities._meta))])];
  return {
   available:Object.keys(handshake).length>0,
+  connectionId:typeof connectionId==='string'?connectionId:undefined,
   providerName:typeof info.title==='string'?info.title:typeof info.name==='string'?info.name:null,
   providerVersion:typeof info.version==='string'?info.version:null,
   protocolVersion:typeof handshake.protocolVersion==='number'?handshake.protocolVersion:null,

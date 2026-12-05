@@ -16,6 +16,7 @@ mod desktop_attention;
 mod backup;
 mod provider_sessions;
 mod provider_sign_in;
+mod connection_diagnostics;
 mod project_brief;
 mod git_diff;
 mod project_file;
@@ -672,6 +673,8 @@ fn main() {
             prompt,
             compact_kiro,
             mcp_servers,
+            connection_diagnostics::connection_diagnostics,
+            connection_diagnostics::failed_connection_diagnostics,
             kiro_account_usage,
             permission,
             cancel,
