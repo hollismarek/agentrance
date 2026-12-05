@@ -46,9 +46,14 @@ Menu → Open provider session lists and opens existing sessions from ACP
 providers that advertise listing and loading. Agent and model choices are
 saved per conversation and restored on Continue, with the agent applied first.
 Waiting tabs now show an approval-count badge based on the same live-request
-reducer as approval cards. Drafts clear only after a correlated backend
-acknowledgment that the prompt is recorded. Quit/save failures appear in a
-separate topmost dialog with Retry, Keep working and Quit without saving.
+reducer as approval cards. Conversation tabs shrink to a usable minimum before
+scrolling, show the provider icon selected in Settings, and can carry a
+conversation color chosen from the sidebar options menu. Tabs can be moved
+between panes by dragging or through a right-click/Shift+F10 menu; diagonal
+arrows focus a pane or restore the full layout. Drafts clear only after a
+correlated backend acknowledgment that the prompt is recorded. Quit/save
+failures appear in a separate topmost dialog with Retry, Keep working and Quit
+without saving.
 
 Ollama HTTP is NOT implemented. It remains a planned milestone with qwen3:4b
 and agent-directed read-only repository exploration. The Git diff viewer can

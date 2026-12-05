@@ -18,7 +18,7 @@ pub fn initialize(db: &Connection) -> rusqlite::Result<()> {
         .prepare("PRAGMA table_info(sessions)")?
         .query_map([], |r| r.get::<_, String>(1))?
         .collect::<Result<Vec<_>, _>>()?;
-    for column in ["remote_id", "provider_id", "title", "agent_preferences"] {
+    for column in ["remote_id", "provider_id", "title", "agent_preferences", "tab_color"] {
         if !columns.iter().any(|c| c == column) {
             db.execute(
                 &format!("ALTER TABLE sessions ADD COLUMN {column} TEXT"),
@@ -179,19 +179,20 @@ pub(crate) fn prompt_display(value: &Value) -> Option<std::borrow::Cow<'_, str>>
 
 pub fn history(db: &Connection) -> rusqlite::Result<Value> {
     let mut q = db.prepare(
-        "SELECT id,provider,cwd,provider_id,remote_id,title,
+        "SELECT id,provider,cwd,provider_id,remote_id,title,tab_color,
       (SELECT data FROM events WHERE session=s.id AND kind='user' ORDER BY rowid LIMIT 1),
       (SELECT MAX(at) FROM events WHERE session=s.id AND kind NOT IN ('session_closed','slash_commands')) AS updated_at
       FROM sessions s ORDER BY COALESCE(updated_at,0) DESC,s.rowid DESC",
     )?;
     let rows=q.query_map([],|r|{
         let custom:Option<String>=r.get(5)?;
-        let first:Option<String>=r.get(6)?;
+        let tab_color:Option<String>=r.get(6)?;
+        let first:Option<String>=r.get(7)?;
         let prompt=first.and_then(|raw|serde_json::from_str::<Value>(&raw).ok()).and_then(|v|prompt_display(&v).map(|text| text.into_owned())).unwrap_or_default();
         let title=custom.unwrap_or_else(||{let line=one_line(&prompt,88);if line.is_empty(){"New conversation".into()}else{line}});
         Ok(json!({"id":r.get::<_,String>(0)?,"provider":r.get::<_,String>(1)?,"cwd":r.get::<_,String>(2)?,
             "providerId":r.get::<_,Option<String>>(3)?,"canResume":r.get::<_,Option<String>>(4)?.is_some(),
-            "title":title,"updatedAt":r.get::<_,Option<i64>>(7)?}))
+            "title":title,"tabColor":tab_color,"updatedAt":r.get::<_,Option<i64>>(8)?}))
     })?;
     Ok(Value::Array(rows.collect::<Result<Vec<_>, _>>()?))
 }
@@ -204,6 +205,23 @@ pub fn rename(db: &Connection, id: &str, title: &str) -> Result<(), String> {
         .execute(
             "UPDATE sessions SET title=?1 WHERE id=?2",
             params![title, id],
+        )
+        .map_err(|e| e.to_string())?;
+    if count == 0 {
+        return Err("Conversation no longer exists".into());
+    }
+    Ok(())
+}
+pub fn set_tab_color(db: &Connection, id: &str, color: Option<&str>) -> Result<(), String> {
+    if color.is_some_and(|value| {
+        !["blue", "cyan", "green", "orange", "pink", "purple"].contains(&value)
+    }) {
+        return Err("Choose a supported conversation tab color".into());
+    }
+    let count = db
+        .execute(
+            "UPDATE sessions SET tab_color=?1 WHERE id=?2",
+            params![color, id],
         )
         .map_err(|e| e.to_string())?;
     if count == 0 {
@@ -240,12 +258,19 @@ mod tests {
     #[test]
     fn migrates_old_history_without_inventing_timestamps() {
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE events(session TEXT,kind TEXT,data TEXT); INSERT INTO events VALUES('a','tool','{\"toolCallId\":\"old\"}');").unwrap();
+        db.execute_batch(
+            r#"CREATE TABLE sessions(id TEXT PRIMARY KEY,provider TEXT,cwd TEXT);
+            INSERT INTO sessions VALUES('a','Kiro','/tmp');
+            CREATE TABLE events(session TEXT,kind TEXT,data TEXT);
+            INSERT INTO events VALUES('a','tool','{"toolCallId":"old"}');"#,
+        )
+        .unwrap();
         initialize(&db).unwrap();
         initialize(&db).unwrap();
         let rows = messages(&db, "a").unwrap();
         assert_eq!(rows[0]["data"]["toolCallId"], "old");
         assert!(rows[0]["at"].is_null());
+        assert!(history(&db).unwrap()[0]["tabColor"].is_null());
     }
     #[test]
     fn replays_stream_and_permissions_in_order_and_isolates_sessions() {
@@ -323,6 +348,22 @@ mod tests {
         assert_eq!(replay.as_array().unwrap().last().unwrap()["kind"],"session_closed");
         append(&db,"older","user",&json!("Actual follow-up"),500).unwrap();
         assert_eq!(history(&db).unwrap()[0]["id"],"older");
+    }
+    #[test]
+    fn tab_color_is_persisted_and_validated_per_conversation() {
+        let db = Connection::open_in_memory().unwrap();
+        initialize(&db).unwrap();
+        db.execute(
+            "INSERT INTO sessions(id,provider,cwd) VALUES('a','Kiro','/tmp')",
+            [],
+        )
+        .unwrap();
+        set_tab_color(&db, "a", Some("purple")).unwrap();
+        assert_eq!(history(&db).unwrap()[0]["tabColor"], "purple");
+        set_tab_color(&db, "a", None).unwrap();
+        assert!(history(&db).unwrap()[0]["tabColor"].is_null());
+        assert!(set_tab_color(&db, "a", Some("not-a-color")).is_err());
+        assert!(set_tab_color(&db, "missing", Some("blue")).is_err());
     }
     #[test]
     fn derives_legacy_summaries_and_keeps_manual_titles() {

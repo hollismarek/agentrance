@@ -412,13 +412,16 @@ container-width breakpoints, reflowing to two or one column on narrower logical
 screen widths. Grid panes retain a 420px minimum reading height and the workspace
 scrolls when needed. Two-pane layouts retain pointer/keyboard divider resizing.
 Focus pane temporarily shows the active pane at full size; Show all panes
-restores the layout. Focused view follows history/new-session navigation, so
-opening a conversation in a different pane cannot leave it hidden.
+restores the layout. The controls use diagonal arrows with accessible labels.
+Focused view follows history/new-session navigation, so opening a conversation
+in a different pane cannot leave it hidden.
 
-Move to selects a destination pane. Reducing the layout merges excess tabs into
-the last visible pane while preserving the focused conversation, all sessions,
-and session-owned drafts. Fresh comparisons in single-pane mode choose up to
-four panes; additional providers remain tabs. Invalid pane actions are rejected.
+Tabs move between panes by drag-and-drop or from a keyboard-accessible context
+menu (right-click or Shift+F10). Pane tab bars highlight valid drop targets.
+Reducing the layout merges excess tabs into the last visible pane while
+preserving the focused conversation, all sessions, and session-owned drafts.
+Fresh comparisons in single-pane mode choose up to four panes; additional
+providers remain tabs. Invalid pane actions are rejected.
 
 ## System-following light and dark appearance
 
@@ -927,3 +930,12 @@ at the hunk's starting line. Staged and commit patches can open the working
 file by name. The file view is labeled separately from the patch and Back to
 diff preserves the selected file. Reads are scoped to the selected project
 and limited to UTF-8 files of at most 256 KiB and 5,000 lines.
+
+## Provider-marked conversation tabs
+
+Conversation tabs shrink evenly to a usable minimum width before horizontal
+overflow, keep the close target fixed-size, and use a thin scrollbar when
+additional tabs do not fit. Tabs show a provider mark instead of repeating the
+provider name; Settings can choose an automatic, known-provider, terminal, or
+initials mark. Sidebar chat options assign a named color accent per conversation,
+persisted with local history and shared by its tab and sidebar entry.

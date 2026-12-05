@@ -45,6 +45,11 @@ implemented.
 - Up to four tabbed panes: single, side-by-side, stacked, three panes, or a
   four-pane grid. Multi-pane grids reflow on smaller screens; Focus pane gives
   one conversation full space. Two-pane layouts have a resizable divider.
+- Conversation tabs shrink to a usable minimum before scrolling, show a
+  configurable provider icon, and can carry a per-conversation color accent.
+  Choose tab colors from a chat's sidebar options menu. Drag tabs between panes,
+  or use a tab's context menu (right-click or Shift+F10) to move it. Focus and
+  restore panes with the diagonal-arrow control.
 - Light and dark palettes, following the OS by default, with manual overrides.
 - Fresh independent provider comparisons using a shared initial prompt.
 - Named workspaces with independent panes, open tabs, and default project folders.
@@ -110,9 +115,9 @@ may interrupt sessions in Development.
 On first launch, open or complete **Menu → Settings**:
 
 1. Review automatically detected Kiro CLI / Codex ACP launchers, or add a provider.
-2. Enter its display name, executable, and project folder in the form. Arguments
-   have separate fields; environment overrides are optional. **Use for all** can
-   apply one project folder to all providers.
+2. Enter its display name, provider icon, executable, and project folder in the
+   form. Arguments have separate fields; environment overrides are optional.
+   **Use for all** can apply one project folder to all providers.
 3. Save settings, choose **New session**, then select the provider and confirm
    the project folder. Use **Browse…**, choose a recent folder or
    enter its full path.

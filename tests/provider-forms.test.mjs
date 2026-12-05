@@ -10,6 +10,10 @@ test('form round trips preserve saved IDs, exact argument boundaries and environ
  assert.equal(providersFromForms([form])[0].id,'saved-id');assert.equal(provider.name,'Custom name');
  form.args.push('added');assert.equal(provider.args.length,4);
 });
+test('provider icon choices survive settings form round trips',()=>{
+ const form=toProviderForm({...provider,icon:'copilot'});
+ assert.equal(providersFromForms([form])[0].icon,'copilot');
+});
 test('duplicate environment names and invalid provider fields fail before persistence',()=>{
  const form=toProviderForm(provider);
  assert.throws(()=>providersFromForms([{...form,env:[{key:'X',value:'a'},{key:'X',value:'b'}]}]),/duplicate environment/);

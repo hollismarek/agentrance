@@ -116,22 +116,24 @@ function App() {
   const sessionIds=desk.sessions.map(s=>s.id).join(',');
   useEffect(()=>{if(!recovery.ready)return;dispatchWorkspaces({type:'retain',ids:desk.sessions.map(s=>s.id)});setDrafts(d=>Object.fromEntries(desk.sessions.map(s=>[s.id,d[s.id]??{text:'',revision:0,attachments:[]}])))},[sessionIds,recovery.ready]);
   const visible=workspace.selected.filter((id,p)=>id&&(p<paneCount(workspace.mode))) as string[];
-  const activeIds=new Set(workspace.groups.flat());
+  const workspaceTabs=workspace.groups.flat();
+  const activeIds=new Set(workspaceTabs);
   const activeSessions=desk.sessions.filter(session=>activeIds.has(session.id));
   const projects=projectChoices(recovery.recentProjects,providers,desk.past);
   const focusedProject=activeSessions.find(session=>session.id===workspace.selected[workspace.focus])?.cwd;
   const workspaceProject=active.project||focusedProject||(active.id==='default'?recovery.recentProjects[0]:undefined);
   const defaultProject=(choices:Provider[])=>workspaceProject||initialProject(choices,[]);
   return <EditorPreference.Provider value={editor.editor}><div className="app" inert={recovery.closing||!!recovery.closeError?true:undefined}>
-    <Sidebar collapsed={sidebarCollapsed} onToggle={()=>setSidebarCollapsed(value=>!value)} hasProviders={providers.length>0} past={desk.past} panes={visible} starting={desk.starting||!recovery.ready}
+    <Sidebar collapsed={sidebarCollapsed} onToggle={()=>setSidebarCollapsed(value=>!value)} hasProviders={providers.length>0} providers={providers} past={desk.past} panes={visible} workspaceTabs={workspaceTabs} starting={desk.starting||!recovery.ready}
       busyIds={desk.sessions.filter(s=>s.busy||s.correcting||s.compacting||s.resuming||s.changingAgent||s.changingModel).map(s=>s.id)} onRename={desk.rename} onDelete={desk.remove}
+      onSetTabColor={desk.setTabColor}
       onStart={()=>{withSavedProviders(ready&&recovery.ready,needsSetup,()=>setSettings(true),()=>setNewSession(true))}}
       onOpen={s => {if(recovery.ready)void desk.open(s,ids=>openInWorkspace(ids,s.cwd))}}/>
     <main>
       <header><div className="workspace-heading"><WorkspaceSwitcher workspaces={workspaces} sessions={desk.sessions} disabled={!recovery.ready}
         onSwitch={id=>dispatchWorkspaces({type:'switch',id})} onCreate={()=>setWorkspaceDialog('new')} onEdit={()=>setWorkspaceDialog('edit')}/>
+        <button className="workspace-overview-action" type="button" disabled={!recovery.ready} onClick={()=>setOverview(true)}>Overview</button>
         {channel==='Development'&&<span className="development-badge">DEV</span>}</div><div className="header-actions">
-        <button type="button" disabled={!recovery.ready} onClick={()=>setOverview(true)}>Overview</button>
         <button disabled={!recovery.ready||desk.starting||!providers.length} onClick={()=>{withSavedProviders(ready,needsSetup,()=>setSettings(true),()=>setComparison(true))}}>Compare…</button>
         <label className="layout-label">Layout <select aria-label="Conversation layout" value={workspace.mode} onChange={e=>dispatch({type:'mode',mode:e.target.value as LayoutMode})}><option value="single">Single pane</option><option value="columns">Side by side</option><option value="rows">Stacked</option><option value="three">Three panes</option><option value="grid">Four panes (grid)</option></select></label><AppMenu onSearchConversations={recovery.ready?()=>setSearchConversations(true):undefined} onProjectFiles={recovery.ready?()=>setProjectFiles(true):undefined} onGitDiff={recovery.ready?()=>setGitDiff(true):undefined} onProviderSession={ready&&recovery.ready&&!desk.starting?()=>withSavedProviders(ready,needsSetup,()=>setSettings(true),()=>setProviderSessions(true)):undefined} onBackup={()=>setBackup(true)} settingsReady={ready} onSettings={()=>setSettings(true)} onHelp={()=>setHelp({topic:'start'})}/></div>
       </header>

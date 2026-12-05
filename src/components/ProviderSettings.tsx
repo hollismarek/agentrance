@@ -2,6 +2,8 @@ import React,{useEffect,useRef,useState} from 'react';
 import type {Provider} from '../types';
 import type {ThemePreference} from '../theme';
 import {toProviderForm,providersFromForms,uniqueProvider,providerIsConfigured,providerPreset,type ProviderForm} from '../providerForms';
+import {providerIconOptions} from '../providerIcons';
+import {ProviderMark} from './ProviderMark';
 export function ProviderSettings({providers,onSave,onClose,theme='system',onTheme,detected=[],detecting=false,discoveryError='',onDiscover,editor,onEditor,timeoutMinutes=30,onTimeoutMinutes}: {
   providers:Provider[];onSave:(p:Provider[])=>Promise<void>;onClose:()=>void;
   timeoutMinutes?:number;onTimeoutMinutes?:(minutes:number)=>void;
@@ -74,6 +76,7 @@ export function ProviderSettings({providers,onSave,onClose,theme='system',onThem
         <div className="provider-card-heading"><h4>{p.name||`Provider ${index+1}`}</h4><button type="button" disabled={forms.length===1} onClick={()=>setForms(all=>all.filter((_,i)=>i!==index))}>Remove provider</button></div>
         <div className="provider-fields">
           <label className="settings-field">Display name<input aria-label={`Display name for provider ${index+1}`} value={p.name} onChange={e=>update(index,{name:e.target.value})}/></label>
+          <label className="settings-field">Provider icon<select aria-label={`Provider icon for provider ${index+1}`} value={p.icon??'auto'} onChange={e=>update(index,{icon:e.target.value as ProviderForm['icon']})}>{providerIconOptions.map(option=><option key={option.value} value={option.value}>{option.label}</option>)}</select><span className="provider-icon-preview"><ProviderMark provider={p} name={p.name}/><span>Shown on conversation tabs</span></span></label>
           <label className="settings-field">Executable<input aria-label={`Executable for provider ${index+1}`} value={p.executable} placeholder="Provider executable or absolute path" onChange={e=>update(index,{executable:e.target.value})}/></label>
           <label className="settings-field provider-project">Project folder<input aria-label={`Project directory for ${p.name||`provider ${index+1}`}`} value={p.cwd} placeholder="Absolute path to your project folder" onChange={e=>update(index,{cwd:e.target.value})}/></label>
         </div>

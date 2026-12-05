@@ -528,6 +528,16 @@ fn rename_session(app: tauri::AppHandle, id: String, title: String) -> Result<()
     storage::rename(&db, &id, &title)
 }
 #[tauri::command]
+fn set_session_tab_color(
+    app: tauri::AppHandle,
+    id: String,
+    color: Option<String>,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    storage::set_tab_color(&db, &id, color.as_deref())
+}
+#[tauri::command]
 async fn delete_session(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let state = app.state::<AppState>();
     {
@@ -682,7 +692,8 @@ fn main() {
             messages,
             close_session,
             delete_session,
-            rename_session
+            rename_session,
+            set_session_tab_color
         ])
         .build(context)
         .expect("Agentrance failed")

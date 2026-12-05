@@ -8,7 +8,7 @@ import type {Attachment} from './attachments';
 import type {ActivityEvent} from './activity';
 import {approvalEventKinds,pendingApprovals} from './approvalState';
 import {mergeEvents,connectionIsLive} from './sessionEvents';
-import type {Provider, SavedSession, Session} from './types';
+import type {Provider, SavedSession, Session, TabColor} from './types';
 export type SessionStartup={id?:string};
 export function useSessions(onError: (message:string|string[]) => void, timeoutMinutes=30) {
   const [sessions,setSessions] = useState<Session[]>([]);
@@ -220,6 +220,13 @@ export function useSessions(onError: (message:string|string[]) => void, timeoutM
   async function rename(id:string,title:string){
     await invoke('rename_session',{id,title});await refresh();
   }
+  async function setTabColor(id:string,color:TabColor|null){
+    try{
+      await invoke('set_session_tab_color',{id,color});
+      setPast(all=>all.map(session=>session.id===id?{...session,tabColor:color}:session));
+      setSessions(all=>all.map(session=>session.id===id?{...session,tabColor:color}:session));
+    }catch(error){onError(String(error))}
+  }
   async function remove(id:string){
     await invoke('delete_session',{id});
     deleted.current.add(id);
@@ -245,5 +252,5 @@ export function useSessions(onError: (message:string|string[]) => void, timeoutM
       ?all.map(s=>s.id===id?{...s,replyReady:false}:s)
       :all);
   },[]);
-  return {sessions,past,markReplySeen,starting,start,send,compactKiro,compare,compareExisting,open,openProviderSession,restore,close,cancel,resume,rename,remove,setAgent,setModel};
+  return {sessions,past,markReplySeen,starting,start,send,compactKiro,compare,compareExisting,open,openProviderSession,restore,close,cancel,resume,rename,remove,setTabColor,setAgent,setModel};
 }

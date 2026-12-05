@@ -34,7 +34,7 @@ mod tests {
     fn channels_keep_separate_settings_and_reject_invalid_replacement() {
         let root=std::env::temp_dir().join(format!("agentdesk-settings-{}",uuid::Uuid::new_v4()));
         let stable=root.join("stable");let dev=root.join("dev");
-        let raw=r#"[{"id":"kiro","name":"Kiro","executable":"kiro-cli","args":[],"env":{},"cwd":"/tmp"}]"#;
+        let raw=r#"[{"id":"kiro","name":"Kiro","executable":"kiro-cli","args":[],"env":{},"cwd":"/tmp","icon":"kiro"}]"#;
         assert_eq!(load(&dev).unwrap(),None);
         save(&stable,raw).unwrap();assert_eq!(load(&stable).unwrap().as_deref(),Some(raw));
         assert_eq!(load(&dev).unwrap(),None);

@@ -1,11 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {defaultProviders,parseProviders} from '../src/providers.ts';
+import {resolveProviderIcon} from '../src/providerIcons.ts';
 import {mergeEvents} from '../src/sessionEvents.ts';
 test('default project uses runtime directory; custom existing settings are preserved',()=>{
  const defaults=defaultProviders('/tmp/project');assert.equal(defaults[0].cwd,'/tmp/project');
  const custom={...defaults[0],cwd:'/work/my-code',args:['acp','--model','custom'],env:{REGION:'local'}};
  assert.deepEqual(parseProviders(JSON.stringify([custom])),[custom]);
+});
+test('provider icons preserve old configurations, infer known clients and reject unknown choices',()=>{
+ const [kiro]=defaultProviders('/tmp/project');
+ assert.equal(resolveProviderIcon(kiro),'kiro');
+ assert.equal(resolveProviderIcon({...kiro,id:'custom-1',name:'My Agent',executable:'my-agent'}),'generic');
+ const configured={...kiro,icon:'copilot'};
+ assert.deepEqual(parseProviders(JSON.stringify([configured])),[configured]);
+ assert.throws(()=>parseProviders(JSON.stringify([{...kiro,icon:'unknown'}])),/provider/i);
 });
 test('bad JSON, duplicate ids, invalid args/env and relative paths are rejected',()=>{
  assert.throws(()=>parseProviders('{bad'));

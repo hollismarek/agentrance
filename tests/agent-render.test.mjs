@@ -111,18 +111,21 @@ test('permission presentation preserves supplied input, full paths and proposed 
 
 test('provider setup exposes a labeled project field and portable executable guidance',()=>{
  const html=renderSetup();assert.match(html,/aria-label="Project directory for Test CLI"/);
+ assert.match(html,/aria-label="Provider icon for provider 1"/);assert.match(html,/Shown on conversation tabs/);
  assert.match(html,/Choose an existing absolute project folder/);assert.match(html,/node.exe/);assert.match(html,/absolute executable path/);
 });
 
-test('four-pane workspace renders independent labeled composers and navigation controls',()=>{
+test('four-pane workspace renders independent labeled composers and compact pane controls',()=>{
  const html=renderFourPanes();
  for(let i=1;i<=4;i++){
   assert.match(html,new RegExp(`aria-label="Conversation pane ${i}"`));
   assert.match(html,new RegExp(`aria-label="Message to Provider ${i}"`));
-  assert.match(html,new RegExp(`aria-label="Move conversation from pane ${i}"`));
  }
  assert.match(html,/First draft/);assert.match(html,/Fourth draft/);
- assert.equal((html.match(/Focus pane/g)||[]).length,4);
+ assert.equal((html.match(/aria-label="Focus pane"/g)||[]).length,4);
+ assert.equal((html.match(/aria-haspopup="menu"/g)||[]).length,4);
+ assert.match(html,/draggable="true"/);
+ assert.doesNotMatch(html,/Move to…|Show all panes<\/button>|Focus pane<\/button>/);
  assert.doesNotMatch(html,/Resize conversation panes/);
 });
 test('appearance belongs in Settings, while the menu only opens settings/help',()=>{
@@ -145,6 +148,7 @@ test('Settings is unavailable until initial provider configuration is ready',()=
 test('Help uses current Settings and Appearance navigation',()=>{
  const html=renderDetails('start');
  assert.match(html,/Menu → Settings → Appearance/);assert.match(html,/Menu → Settings/);
+ assert.match(html,/right-click it \(or press Shift\+F10\)/);assert.match(html,/up-right arrow focuses one pane/);
  assert.doesNotMatch(html,/Menu → Provider settings|Menu → Appearance/);
 });
 
