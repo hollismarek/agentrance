@@ -58,7 +58,8 @@ export function parseRecovery(raw:string|null):Recovery {
    ? {path:view.file.path,line:view.file.line}:null;
   const offset=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0?value:undefined;
   projectViews.set(id,{project:view.project,showHidden:view.showHidden,request:folder,file,
-   fileScroll:{top:offset(view.fileScroll?.top),left:offset(view.fileScroll?.left)}});
+   fileScroll:{top:offset(view.fileScroll?.top),left:offset(view.fileScroll?.left),
+    ...(Number.isSafeInteger(view.fileScroll?.line)&&view.fileScroll.line>0?{line:view.fileScroll.line}:{})}});
  }
  const ids=workspaceSessions(workspaces);
  const drafts:Drafts=Object.create(null);

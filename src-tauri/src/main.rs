@@ -21,6 +21,8 @@ mod project_brief;
 mod git_diff;
 mod project_file;
 mod project_editor;
+mod project_terminal;
+mod project_search;
 mod external_link;
 mod project_browser;
 mod history_search;
@@ -658,6 +660,8 @@ fn main() {
             git_diff::git_diff_file,
             project_file::read_project_file,
             project_editor::open_project_in_editor,
+            project_terminal::open_project_terminal,
+            project_search::search_project_files,
             external_link::open_web_link,
             provider_sign_in::sign_in_to_kiro,
             project_file::working_file_available,

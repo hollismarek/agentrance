@@ -1,14 +1,17 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import type {SourceToken} from '../sourceHighlight';
+import {MAX_HIGHLIGHT_LENGTH} from '../sourceHighlightLimits';
 import {FindBar,findPattern,useFind} from './FindBar';
 import {AnswerMarkdown} from './AnswerMarkdown';
 import {OpenEditorButtons} from './OpenEditorButtons';
 import {FileActionIcon} from './FileActionIcon';
 
+const LINES_PER_PAGE=1000;
+
 type ProjectFile={kind:'text';text:string}|{kind:'image';src:string};
 
-export type ProjectFileScroll={top?:number;left?:number};
+export type ProjectFileScroll={top?:number;left?:number;line?:number};
 export type ProjectFileLocation={path:string;line:number};
 
 function renderLine(text:string,tokens:SourceToken[]|undefined,pattern:RegExp|null){
@@ -50,8 +53,8 @@ export function ProjectFileView({project,location,onBack,headingId='git-diff-tit
  const text=content?.kind==='text'?content.text:null;
  const [error,setError]=useState('');
  const [highlighted,setHighlighted]=useState<SourceToken[][]|null>(null);
- const [line,setLine]=useState(location.line);
- const [jump,setJump]=useState(String(location.line));
+ const [line,setLine]=useState(scrollPosition?.line??location.line);
+ const [jump,setJump]=useState(String(scrollPosition?.line??location.line));
  const [expanded,setExpanded]=useState(false);
  const [preview,setPreview]=useState(false);
  const [finding,setFinding]=useState(false);
@@ -72,7 +75,7 @@ export function ProjectFileView({project,location,onBack,headingId='git-diff-tit
   return()=>{active=false};
  },[project,location.path]);
  useEffect(()=>{
-  if(!text)return;
+  if(!text||text.length>MAX_HIGHLIGHT_LENGTH)return;
   let active=true;
   void import('../sourceHighlight').then(({highlightSource})=>{
    if(active)setHighlighted(highlightSource(location.path,text));
@@ -81,6 +84,12 @@ export function ProjectFileView({project,location,onBack,headingId='git-diff-tit
  },[text,location.path]);
  const lines=React.useMemo(()=>text?.split(/\r?\n/)??null,[text]);
  const find=useFind(finding&&lines?lines:[]);
+ const activeMatch=finding?find.active:undefined;
+ const visibleLine=activeMatch===undefined?line:activeMatch+1;
+ const lineCount=lines?.length??0;
+ const pageStart=Math.floor((Math.min(visibleLine,lineCount||1)-1)/LINES_PER_PAGE)*LINES_PER_PAGE;
+ const pageEnd=Math.min(pageStart+LINES_PER_PAGE,lineCount);
+ const canPreview=markdown&&!!text&&text.length<=256*1024&&lineCount<=5000;
  const pattern=React.useMemo(()=>finding?findPattern(find.query,true):null,[finding,find.query]);
  function centerLine(element:HTMLElement|null){
   const area=viewport.current;
@@ -89,9 +98,6 @@ export function ProjectFileView({project,location,onBack,headingId='git-diff-tit
   area.scrollTop+=row.top-area.getBoundingClientRect().top-area.clientTop+(row.height-area.clientHeight)/2;
  }
  useEffect(()=>{
-  if(finding)centerLine(foundLine.current);
- },[finding,find.active,find.query]);
- useEffect(()=>{
   const area=viewport.current;
   if(!content||!area)return;
   function positionWhenVisible(){
@@ -99,8 +105,12 @@ export function ProjectFileView({project,location,onBack,headingId='git-diff-tit
    if(!restored.current&&scrollPosition?.top!==undefined){
     area.scrollTop=scrollPosition.top;
     area.scrollLeft=scrollPosition.left??0;
-   }else centerLine(target.current);
+   }else{
+    if(activeMatch!==undefined)centerLine(foundLine.current);
+    else centerLine(target.current);
+   }
    restored.current=true;
+   if(!preview&&content?.kind==='text')saveScroll(area,visibleLine);
    return true;
   }
   if(positionWhenVisible())return;
@@ -109,14 +119,28 @@ export function ProjectFileView({project,location,onBack,headingId='git-diff-tit
   });
   observer.observe(area);
   return()=>observer.disconnect();
- },[content,line,preview]);
- function rememberScroll(event:React.UIEvent<HTMLElement>){
-  if(!scrollPosition||event.currentTarget.closest('[hidden]'))return;
-  const {scrollTop,scrollLeft}=event.currentTarget;
-  if(scrollPosition.top===scrollTop&&scrollPosition.left===scrollLeft)return;
+ },[content,line,preview,activeMatch]);
+ function saveScroll(area:HTMLElement,viewLine?:number){
+  if(!scrollPosition||area.closest('[hidden]'))return;
+  const {scrollTop,scrollLeft}=area;
+  if(scrollPosition.top===scrollTop&&scrollPosition.left===scrollLeft&&scrollPosition.line===viewLine)return;
+  scrollPosition.line=viewLine;
   scrollPosition.top=scrollTop;
   scrollPosition.left=scrollLeft;
   onScrollPositionChange?.();
+ }
+ function rememberScroll(event:React.UIEvent<HTMLElement>){
+  saveScroll(event.currentTarget,!preview&&content?.kind==='text'?visibleLine:undefined);
+ }
+ function goTo(next:number){
+  setFinding(false);
+  setJump(String(next));
+  if(next===line&&!finding)centerLine(target.current);
+  else setLine(next);
+ }
+ function closeFind(){
+  if(activeMatch!==undefined)goTo(activeMatch+1);
+  else setFinding(false);
  }
  const backButton=<button className="file-icon-button" ref={back} type="button" aria-label={backLabel} title={backLabel} onClick={onBack}><FileActionIcon name="back"/></button>;
  const requestedLine=Number(jump);
@@ -132,25 +156,31 @@ export function ProjectFileView({project,location,onBack,headingId='git-diff-tit
   <div className="git-diff-heading">{backFirst&&backButton}<h2 id={headingId}>Working file</h2>
    <div className="project-file-actions">
     <OpenEditorButtons project={project} file={location.path}/>
-    {markdown&&text&&<button className="file-icon-button" type="button" aria-label={preview?'Show source':'Preview Markdown'} title={preview?'Show source':'Preview Markdown'} onClick={()=>{setPreview(value=>!value);setFinding(false)}}><FileActionIcon name={preview?'code':'markdown'}/></button>}
-    {text&&<button className="file-icon-button" ref={findButton} type="button" aria-label="Find in file" title="Find in file" aria-expanded={finding} onClick={()=>{setPreview(false);setFinding(value=>!value)}}><FileActionIcon name="find"/></button>}
+    {canPreview&&<button className="file-icon-button" type="button" aria-label={preview?'Show source':'Preview Markdown'} title={preview?'Show source':'Preview Markdown'} onClick={()=>{setPreview(value=>!value);setFinding(false)}}><FileActionIcon name={preview?'code':'markdown'}/></button>}
+    {text&&<button className="file-icon-button" ref={findButton} type="button" aria-label="Find in file" title="Find in file" aria-expanded={finding} onClick={()=>{setPreview(false);if(finding)closeFind();else setFinding(true)}}><FileActionIcon name="find"/></button>}
     <button className="file-icon-button" type="button" aria-label={expanded?'Exit full screen':'Full screen'} title={expanded?'Exit full screen':'Full screen'} aria-expanded={expanded} onClick={()=>setExpanded(value=>!value)}><FileActionIcon name={expanded?'collapse':'expand'}/></button>
     {!backFirst&&backButton}
    </div></div>
   <p className="project-file-path" title={project}>{location.path}</p>
-  {finding&&<FindBar label="Find in file" find={find} inputRef={findInput} onClose={()=>{setFinding(false);findButton.current?.focus({preventScroll:true})}}/>}
+  {finding&&<FindBar label="Find in file" find={find} inputRef={findInput} onClose={()=>{closeFind();findButton.current?.focus({preventScroll:true})}}/>}
   {lines&&line>lines.length&&<p role="status">Line {line} is outside this version of the file.</p>}
-  {lines&&!preview&&<form className="git-diff-controls project-file-jump" onSubmit={event=>{event.preventDefault();if(validLine){if(requestedLine===line)centerLine(target.current);else setLine(requestedLine)}}}>
+  {lines&&!preview&&<form className="git-diff-controls project-file-jump" onSubmit={event=>{event.preventDefault();if(validLine)goTo(requestedLine)}}>
    <label>Go to line <input type="number" min={1} max={lines.length} value={jump} onChange={event=>setJump(event.target.value)}/></label>
    <button className="file-compact-button" type="submit" disabled={!validLine}>Go</button>
   </form>}
+  {!preview&&lineCount>LINES_PER_PAGE&&<nav className="project-line-pages" aria-label="File pages">
+   <button className="file-compact-button" type="button" disabled={pageStart===0} onClick={()=>goTo(pageStart-LINES_PER_PAGE+1)}>Previous lines</button>
+   <span>Lines {pageStart+1}–{pageEnd} of {lineCount}</span>
+   <button className="file-compact-button" type="button" disabled={pageEnd===lineCount} onClick={()=>goTo(pageEnd+1)}>Next lines</button>
+  </nav>}
   {error?<p className="error" role="alert">{error}</p>:content===null?<p role="status">Loading working file…</p>:
    content.kind==='image'?<div className="project-file-image" ref={element=>{viewport.current=element}} onScroll={rememberScroll}>
     <img src={content.src} alt={location.path} onError={()=>setError('Could not display the image preview.')}/>
    </div>:
    text===''?<p role="status">This file is empty.</p>:
    preview?<div className="project-markdown-preview" ref={element=>{viewport.current=element}} onScroll={rememberScroll} tabIndex={0} aria-label="Markdown preview"><AnswerMarkdown text={content.text}/></div>:
-    <pre className="project-file-text" ref={element=>{viewport.current=element}} onScroll={rememberScroll} tabIndex={0} aria-label="Read-only source code"><code>{lines?.map((content,index)=>{
+    <pre className="project-file-text" ref={element=>{viewport.current=element}} onScroll={rememberScroll} tabIndex={0} aria-label="Read-only source code"><code>{lines?.slice(pageStart,pageEnd).map((content,offset)=>{
+     const index=pageStart+offset;
      const selected=index+1===line;
      return <span className="project-file-line" key={index} data-line={index+1} data-selected={selected||undefined} data-find-active={finding&&find.active===index||undefined} ref={element=>{
       if(selected)target.current=element;

@@ -1,6 +1,6 @@
 import React from 'react';
 
-export type FileActionIconName='folder'|'refresh'|'back'|'close'|'editor-file'|'editor-folder'|'markdown'|'code'|'find'|'expand'|'collapse';
+export type FileActionIconName='folder'|'refresh'|'back'|'close'|'editor-file'|'editor-folder'|'markdown'|'code'|'find'|'expand'|'collapse'|'terminal';
 
 export function FileActionIcon({name}:{name:FileActionIconName}){
  const paths:Record<FileActionIconName,React.ReactNode>={
@@ -14,6 +14,7 @@ export function FileActionIcon({name}:{name:FileActionIconName}){
   code:<path d="m7 5-5 5 5 5m6-10 5 5-5 5m-1-12-2 14"/>,
   find:<><circle cx="8.5" cy="8.5" r="5.5"/><path d="m12.5 12.5 5 5"/></>,
   expand:<path d="M7.5 3H3v4.5M3 3l5.5 5.5M12.5 17H17v-4.5M17 17l-5.5-5.5"/>,
+  terminal:<path d="M2.5 4h15v12h-15zM5.5 7.5 8 10l-2.5 2.5M10.5 12.5H14"/>,
   collapse:<path d="M8.5 3v5.5H3M8.5 8.5 3 3m8.5 14v-5.5H17m-5.5 0L17 17"/>,
  };
  return <svg className="file-action-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">{paths[name]}</svg>;

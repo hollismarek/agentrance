@@ -531,6 +531,7 @@ test('project files browse one directory and open a file in the shared viewer',a
    if(args.file.endsWith('.icns'))return {kind:'image',src:'data:image/png;base64,cHJldmlldw=='};
    return {kind:'text',text:args.file.endsWith('.md')?'# Notes\n\n![diagram](https://example.invalid/diagram.png)\n\n<script>bad()</script>':'fn example() {}'};
   }
+  if(command==='open_project_terminal')return;
   assert.equal(command,'list_project_directory');
   return {project:'/project',partial:!!args.directory,entries:args.directory?
    [{name:'main.rs',directory:false},{name:'readme.md',directory:false},{name:'icon.icns',directory:false}]:[{name:'src',directory:true}]};
@@ -551,6 +552,8 @@ test('project files browse one directory and open a file in the shared viewer',a
   }
   await click('src /');
   assert.deepEqual(calls.at(-1),['list_project_directory',{project:'/project',directory:'src',showHidden:false}]);
+  await click('Open terminal here');
+  assert.deepEqual(calls.at(-1),['open_project_terminal',{project:'/project',directory:'src'}]);
   assert.match(document.body.textContent,/Showing a partial listing/);
   await click('main.rs');
   assert.deepEqual(calls.at(-1),['read_project_file',{project:'/project',file:'src/main.rs'}]);
@@ -628,6 +631,45 @@ test('project browser opens folders from Browse and allows a typed path to submi
   assert.equal(submit.textContent,'Open project');
   await act(async()=>submit.click());
   assert.deepEqual(calls.at(-1),['list_project_directory',{project:'/typed/project',directory:'',showHidden:false}]);
+ }finally{await act(async()=>root.unmount())}
+});
+
+test('project search opens a match on a later file page and keeps results when returning',async()=>{
+ const root=createRoot(document.getElementById('root'));
+ globalThis.__projectTest.invoke=async(command,args)=>{
+  if(command==='list_project_directory')return {project:'/project',entries:[],partial:false};
+  if(command==='search_project_files'){
+   assert.deepEqual(args,{project:'/project',query:'needle',showHidden:false});
+   return {hits:[{path:'src/long.cs',line:6101,excerpt:'first needle'}],limited:false};
+  }
+  assert.equal(command,'read_project_file');
+  assert.deepEqual(args,{project:'/project',file:'src/long.cs'});
+  const lines=Array.from({length:7100},()=> 'public static void Example() {}');
+  lines[6100]='first needle';
+  lines[7050]='second needle';
+  return {kind:'text',text:lines.join('\n')};
+ };
+ const click=button=>act(async()=>button.click());
+ try{
+  await act(async()=>root.render(React.createElement(module.exports.ProjectBrowserDialog,{
+   initialProject:'/project',projects:[],onClose(){},embedded:true,
+  })));
+  await click(document.querySelector('button[aria-label="Search project files"]'));
+  await type(document.querySelector('input[aria-label="Search project files"]'),'needle');
+  await click(document.querySelector('.project-search button[type="submit"]'));
+  const result=document.querySelector('.project-search-results button');
+  assert.match(result.textContent,/src\/long.cs:6101/);
+  await click(result);
+  assert.equal(document.querySelector('.project-file-line[data-selected]').dataset.line,'6101');
+  assert.equal(document.querySelectorAll('.project-file-line').length,1000);
+  assert.match(document.querySelector('.project-file-line').textContent,/public static void Example/);
+  assert.equal(document.querySelector('.project-file-text [class^="hljs-"]'),null);
+  await click(document.querySelector('[aria-label="Find in file"]'));
+  await type(document.querySelector('input[aria-label="Find in file"]'),'needle');
+  await click([...document.querySelectorAll('.find-bar button')].find(button=>button.textContent==='Next'));
+  assert.equal(document.querySelector('.project-file-line[data-find-active]').dataset.line,'7051');
+  await click(document.querySelector('[aria-label="Back to search results"]'));
+  assert.equal(document.activeElement,result);
  }finally{await act(async()=>root.unmount())}
 });
 

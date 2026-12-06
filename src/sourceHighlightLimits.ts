@@ -1,0 +1,1 @@
+export const MAX_HIGHLIGHT_LENGTH=48*1024;

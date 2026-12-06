@@ -7,8 +7,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const MAX_BYTES: usize = 256 * 1024;
-const MAX_LINES: usize = 5_000;
+pub(crate) const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_IMAGE_DIMENSION: u32 = 4096;
 const PREVIEW_DIMENSION: u32 = 1600;
@@ -27,8 +26,8 @@ enum ImageKind {
 }
 
 impl ImageKind {
-    fn from_path(file: &str) -> Option<Self> {
-        let ext = Path::new(file).extension()?.to_str()?.to_ascii_lowercase();
+    fn from_path(file: &Path) -> Option<Self> {
+        let ext = file.extension()?.to_str()?.to_ascii_lowercase();
         Some(Self::Raster(match ext.as_str() {
             "png" => ImageFormat::Png,
             "jpg" | "jpeg" => ImageFormat::Jpeg,
@@ -40,6 +39,10 @@ impl ImageKind {
             _ => return None,
         }))
     }
+}
+
+pub(crate) fn previews_as_image(path: &Path) -> bool {
+    ImageKind::from_path(path).is_some()
 }
 
 pub(crate) fn project_path(project: &str, relative: &str) -> Result<(PathBuf, PathBuf), String> {
@@ -146,14 +149,14 @@ fn preview_image(kind: ImageKind, bytes: &[u8]) -> Result<ProjectFile, String> {
 
 fn read_file(project: &str, file: &str) -> Result<ProjectFile, String> {
     let (path, metadata) = working_file(project, file)?;
-    let image = ImageKind::from_path(file);
+    let image = ImageKind::from_path(Path::new(file));
     let (limit, size_error) = if image.is_some() {
         (
             MAX_IMAGE_BYTES,
             "This image exceeds the 8 MiB viewer limit.",
         )
     } else {
-        (MAX_BYTES, "This file exceeds the 256 KiB viewer limit.")
+        (MAX_TEXT_BYTES, "This file exceeds the 4 MiB viewer limit.")
     };
     if metadata.len() > limit as u64 {
         return Err(size_error.into());
@@ -172,9 +175,6 @@ fn read_file(project: &str, file: &str) -> Result<ProjectFile, String> {
         return Err("Binary files are unavailable in the code viewer.".into());
     }
     let text = String::from_utf8(bytes).map_err(|_| "The code viewer supports UTF-8 files.")?;
-    if text.split('\n').take(MAX_LINES + 1).count() > MAX_LINES {
-        return Err("This file exceeds the 5,000-line viewer limit.".into());
-    }
     Ok(ProjectFile::Text { text })
 }
 
@@ -209,6 +209,12 @@ mod tests {
                 text: "line 1\r\nline 2\r\n".into()
             }
         );
+        let long_source = "long source line\n".repeat(20_000);
+        fs::write(root.join("long.cs"), &long_source).unwrap();
+        assert_eq!(
+            read_file(project, "long.cs").unwrap(),
+            ProjectFile::Text { text: long_source }
+        );
         assert!(working_file(project, "source.cs").is_ok());
         assert!(working_file(project, "missing.cs").is_err());
         fs::write(temp.path().join("outside"), "private").unwrap();
@@ -222,8 +228,7 @@ mod tests {
         for (name, bytes, expected) in [
             ("binary", vec![0], "Binary"),
             ("encoding", vec![255], "UTF-8"),
-            ("large", vec![b'x'; MAX_BYTES + 1], "256 KiB"),
-            ("lines", vec![b'\n'; MAX_LINES], "5,000-line"),
+            ("large", vec![b'x'; MAX_TEXT_BYTES + 1], "4 MiB"),
         ] {
             fs::write(root.join(name), bytes).unwrap();
             assert!(read_file(project, name).unwrap_err().contains(expected));

@@ -1,4 +1,5 @@
 import {common,createLowlight} from 'lowlight';
+import {MAX_HIGHLIGHT_LENGTH} from './sourceHighlightLimits';
 
 const highlighter=createLowlight(common);
 const languages:Record<string,string>={
@@ -14,7 +15,7 @@ type HighlightNode=ReturnType<typeof highlighter.highlight>['children'][number];
 export function highlightSource(path:string,text:string):SourceToken[][]|null{
  // Bound the work before invoking the synchronous grammar, and cap the
  // number of styled fragments created for dense source.
- if(text.length>48*1024)return null;
+ if(text.length>MAX_HIGHLIGHT_LENGTH)return null;
  const extension=/\.([^.\\/]+)$/.exec(path)?.[1].toLowerCase();
  const language=extension&&Object.hasOwn(languages,extension)?languages[extension]:undefined;
  if(!language)return null;
