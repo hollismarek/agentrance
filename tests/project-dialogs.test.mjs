@@ -140,7 +140,7 @@ test('native Browse selects a folder and cancellation preserves the current sele
  globalThis.__projectTest.open=async opts=>{options.push(opts);return choice};
  try{
   await act(async()=>root.render(React.createElement(module.exports.NewSessionDialog,{providers:[provider],selected:provider.id,projects:[],onClose(){},onStart(){}})));
-  const browse=()=>[...document.querySelectorAll('button')].find(button=>button.textContent==='Browse…');
+  const browse=()=>[...document.querySelectorAll('button')].find(button=>button.title==='Browse…');
   await act(async()=>browse().click());
   assert.equal(document.querySelector('input').value,'/picked folder');
   assert.deepEqual(options[0],{directory:true,multiple:false,title:'Choose project folder'});
@@ -451,9 +451,9 @@ test('Git diff switches sources and keeps file navigation pinned to the resolved
   await act(async()=>document.querySelector('.patch-open-line').click());
   assert.deepEqual(calls.at(-1),['read_project_file',{project:'/project',file:'one.txt'}]);
   assert.match(document.querySelector('.project-file-line[data-selected]').textContent,/second line/);
-  const fullScreen=[...document.querySelectorAll('.project-file-actions button')].find(button=>button.textContent==='Full screen');
+  const fullScreen=[...document.querySelectorAll('.project-file-actions button')].find(button=>button.title==='Full screen');
   await act(async()=>fullScreen.click());
-  assert.equal(fullScreen.textContent,'Exit full screen');
+  assert.equal(fullScreen.title,'Exit full screen');
   assert.ok(document.querySelector('.project-file-view[data-expanded]'));
   await act(async()=>fullScreen.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})));
   assert.equal(document.querySelector('.project-file-view[data-expanded]'),null);
@@ -536,7 +536,7 @@ test('project files browse one directory and open a file in the shared viewer',a
    [{name:'main.rs',directory:false},{name:'readme.md',directory:false},{name:'icon.icns',directory:false}]:[{name:'src',directory:true}]};
  };
  const click=label=>act(async()=>{
-  const button=[...document.querySelectorAll('button')].find(node=>node.textContent===label);
+  const button=[...document.querySelectorAll('button')].find(node=>node.textContent===label||node.title===label||node.getAttribute('aria-label')===label);
   assert.ok(button,label);
   button.click();
  });
@@ -545,11 +545,19 @@ test('project files browse one directory and open a file in the shared viewer',a
    initialProject:'/project',projects:[],onClose(){},
   })));
   assert.deepEqual(calls[0],['list_project_directory',{project:'/project',directory:'',showHidden:false}]);
+  for(const label of ['Refresh folder','Show in file manager']){
+   const button=document.querySelector(`button[aria-label="${label}"]`);
+   assert.ok(button,label);assert.ok(button.title,label);assert.ok(button.querySelector('svg'),label);
+  }
   await click('src /');
   assert.deepEqual(calls.at(-1),['list_project_directory',{project:'/project',directory:'src',showHidden:false}]);
   assert.match(document.body.textContent,/Showing a partial listing/);
   await click('main.rs');
   assert.deepEqual(calls.at(-1),['read_project_file',{project:'/project',file:'src/main.rs'}]);
+  for(const label of ['Open file in editor','Find in file','Full screen']){
+   const button=document.querySelector(`button[aria-label="${label}"]`);
+   assert.ok(button,label);assert.ok(button.title,label);assert.ok(button.querySelector('svg'),label);
+  }
   assert.match(document.querySelector('.project-file-text').textContent,/fn example/);
   await click('Find in file');
   await type(document.querySelector('input[type=search]'),'EXAMPLE');
@@ -585,18 +593,41 @@ test('project files browse one directory and open a file in the shared viewer',a
   assert.match(document.querySelector('.project-file-view[data-expanded] .project-file-text').textContent,/# Notes/);
   await click('Exit full screen');
   await click('Close file');
-  assert.equal(document.querySelector('.project-browser button[type=submit]').disabled,true);
+  assert.equal(document.querySelector('.project-browser button[aria-label="Open project"]'),null);
   await click('icon.icns');
   assert.match(document.querySelector('.project-file-image img').src,/^data:image\/png/);
   assert.equal(document.querySelector('.project-file-image img').alt,'src/icon.icns');
   await click('Full screen');
   assert.ok(document.querySelector('.project-file-view[data-expanded] img'));
   await click('Close file');
-  await click('← Back to project root');
+  await click('Back to project root');
   assert.equal(document.querySelector('.project-breadcrumbs [aria-current]').textContent,'Project root');
   const toggle=document.querySelector('input[type="checkbox"]');
   await act(async()=>toggle.click());
   assert.deepEqual(calls.at(-1),['list_project_directory',{project:'/project',directory:'',showHidden:true}]);
+ }finally{await act(async()=>root.unmount())}
+});
+
+test('project browser opens folders from Browse and allows a typed path to submit',async()=>{
+ const root=createRoot(document.getElementById('root')),calls=[];
+ globalThis.__projectTest.open=async()=>'/picked/project';
+ globalThis.__projectTest.invoke=async(command,args)=>{
+  calls.push([command,args]);
+  return {project:args.project,entries:[],partial:false};
+ };
+ try{
+  await act(async()=>root.render(React.createElement(module.exports.ProjectBrowserDialog,{
+   initialProject:'',projects:[],onClose(){},
+  })));
+  assert.equal(document.querySelector('[aria-label="Open project"]'),null);
+  await act(async()=>document.querySelector('[aria-label="Browse for project folder"]').click());
+  assert.deepEqual(calls.at(-1),['list_project_directory',{project:'/picked/project',directory:'',showHidden:false}]);
+  const input=document.querySelector('[aria-label="Project folder"]');
+  await type(input,'/typed/project');
+  const submit=document.querySelector('.project-browser button[type="submit"]');
+  assert.equal(submit.textContent,'Open project');
+  await act(async()=>submit.click());
+  assert.deepEqual(calls.at(-1),['list_project_directory',{project:'/typed/project',directory:'',showHidden:false}]);
  }finally{await act(async()=>root.unmount())}
 });
 
@@ -685,7 +716,7 @@ test('reply references open a line in the read-only viewer and fenced code copie
    location&&React.createElement(ReferencedFileDialog,{project,location,onClose:()=>setLocation(null)}),
   );
  }
- const clickButton=label=>act(async()=>[...document.querySelectorAll('button')].find(button=>button.textContent===label).click());
+ const clickButton=label=>act(async()=>[...document.querySelectorAll('button')].find(button=>button.textContent===label||button.title===label||button.getAttribute('aria-label')===label).click());
  try{
   await act(async()=>root.render(React.createElement(Harness)));
   const links=[...document.querySelectorAll('a.code-reference')];
@@ -708,7 +739,7 @@ test('reply references open a line in the read-only viewer and fenced code copie
   const find=document.querySelector('input[type=search]');
   find.focus();
   await act(async()=>links[0].click());
-  assert.equal(document.activeElement.textContent,'Close');
+  assert.equal(document.activeElement.getAttribute('aria-label'),'Close');
   assert.equal(document.querySelector('[data-selected=true][data-line]').dataset.line,'2');
   await clickButton('Open file in editor');
   await clickButton('Open project in editor');

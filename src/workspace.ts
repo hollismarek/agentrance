@@ -1,9 +1,12 @@
 export type LayoutMode='single'|'columns'|'rows'|'three'|'grid';
 export type Workspace={groups:string[][];selected:(string|null)[];focus:number;mode:LayoutMode};
+const projectFilesPrefix='project-files:';
+export const projectFilesTabId=(workspaceId:string)=>projectFilesPrefix+workspaceId;
+export const isProjectFilesTab=(id:string)=>id.startsWith(projectFilesPrefix);
 export const initialWorkspace:Workspace={groups:[[],[],[],[]],selected:[null,null,null,null],focus:0,mode:'single'};
 export const paneCount=(mode:LayoutMode)=>mode==='single'?1:mode==='three'?3:mode==='grid'?4:2;
 export const splitMode=(count:number):LayoutMode=>count<=2?'columns':count===3?'three':'grid';
-export type WorkspaceAction={type:'restore';workspace:Workspace}|{type:'open';ids:string[]}|{type:'select';pane:number;id:string}|{type:'focus';pane:number}|{type:'mode';mode:LayoutMode}|{type:'move';id:string;pane:number}|{type:'retain';ids:string[]};
+export type WorkspaceAction={type:'restore';workspace:Workspace}|{type:'open';ids:string[]}|{type:'select';pane:number;id:string}|{type:'focus';pane:number}|{type:'mode';mode:LayoutMode}|{type:'move';id:string;pane:number}|{type:'retain';ids:string[]}|{type:'close';id:string};
 export function workspaceReducer(s:Workspace,a:WorkspaceAction):Workspace {
   const n:Workspace={...s,groups:s.groups.map(group=>[...group]),selected:[...s.selected]};
   const valid=(pane:number)=>Number.isInteger(pane)&&pane>=0&&pane<4;
@@ -26,6 +29,7 @@ export function workspaceReducer(s:Workspace,a:WorkspaceAction):Workspace {
       for(let p=0;p<count;p++)if(!n.selected[p])n.selected[p]=n.groups[p][0]??null;
       break;
     }
+    case 'close':remove(a.id);break;
     case 'retain':for(const id of n.groups.flat())if(!a.ids.includes(id))remove(id);break;
   }
   return JSON.stringify(n)===JSON.stringify(s)?s:n;

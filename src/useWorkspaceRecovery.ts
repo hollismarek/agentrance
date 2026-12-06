@@ -1,26 +1,28 @@
-import {useEffect,useMemo,useRef,useState,type Dispatch,type SetStateAction} from 'react';
+import {useEffect,useMemo,useRef,useState,type Dispatch,type RefObject,type SetStateAction} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
-import {parseRecovery,retainRecovery,serializeRecovery,recoveryWriter,workspaceSessions} from './workspaceRecovery';
+import {parseRecovery,retainRecovery,serializeRecovery,recoveryWriter,workspaceSessions,type ProjectViews} from './workspaceRecovery';
 import type {Workspaces,workspacesReducer} from './namedWorkspaces';
 import type {Drafts} from './drafts';
 
 export function useWorkspaceRecovery(workspaces:Workspaces,drafts:Drafts,dispatch:Dispatch<Parameters<typeof workspacesReducer>[1]>,
- setDrafts:Dispatch<SetStateAction<Drafts>>,restore:(ids:string[])=>Promise<string[]>,onError:(message:string)=>void){
+ setDrafts:Dispatch<SetStateAction<Drafts>>,restore:(ids:string[])=>Promise<string[]>,onError:(message:string)=>void,
+ projectViews:RefObject<ProjectViews>,projectViewsVersion:number){
  const [ready,setReady]=useState(false),[writable,setWritable]=useState(false);
  const [recentProjects,setRecentProjects]=useState<string[]>([]);
  const [closing,setClosing]=useState(false),[closeError,setCloseError]=useState('');
  const closingRef=useRef(false);
  const closeFocus=useRef<HTMLElement|null>(null);
- const raw=useMemo(()=>serializeRecovery(workspaces,drafts,recentProjects),[workspaces,drafts,recentProjects]);
- const latest=useRef({ready,writable,raw:''});
- latest.current={ready,writable,raw};
+ const snapshot=()=>serializeRecovery(workspaces,drafts,recentProjects,projectViews.current);
+ const raw=useMemo(snapshot,[workspaces,drafts,recentProjects,projectViewsVersion]);
+ const latest=useRef({ready,writable,snapshot});
+ latest.current={ready,writable,snapshot};
  const writer=useRef<ReturnType<typeof recoveryWriter>|null>(null);
  if(!writer.current)writer.current=recoveryWriter(raw=>invoke('save_workspace',{raw}),e=>onError(`Could not save workspace recovery: ${e}`));
  async function flushWorkspace(){
   if(!latest.current.ready||!latest.current.writable)return;
   let raw:string;
-  do{raw=latest.current.raw;await writer.current!.flush(raw)}while(raw!==latest.current.raw);
+  do{raw=latest.current.snapshot();await writer.current!.flush(raw)}while(raw!==latest.current.snapshot());
  }
  async function requestClose(){
   if(closingRef.current)return;
@@ -41,6 +43,7 @@ export function useWorkspaceRecovery(workspaces:Workspaces,drafts:Drafts,dispatc
     const ids=await restore(workspaceSessions(saved.workspaces));
     if(!active)return;
     const recovered=retainRecovery(saved,ids);
+    projectViews.current=recovered.projectViews;
     dispatch({type:'restore',workspaces:recovered.workspaces});setDrafts(recovered.drafts);
     setRecentProjects(recovered.recentProjects);setWritable(true);
    }catch(e){if(active)onError(`Workspace recovery could not be loaded: ${e}. Saved recovery is preserved; automatic workspace saving is disabled until restart.`)}

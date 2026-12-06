@@ -485,7 +485,7 @@ html,body,#root{overflow:clip}
 .history-dialog fieldset{border:0;padding:0;margin:0;min-width:0}
 .project-path{display:flex;align-items:center;gap:8px}
 .project-path input{flex:1;min-width:0;margin:0}
-.project-path button{flex-shrink:0}
+.project-path .file-icon-button{flex-shrink:0}
 .draft-recovery{flex-shrink:0;margin:0;padding:8px 12px;color:var(--text);background:var(--input-bg);font-size:13px;overflow-wrap:anywhere;max-height:100px;overflow:auto}
 
 .backup-dialog{max-height:90vh;overflow:auto}
@@ -535,6 +535,12 @@ html,body,#root{overflow:clip}
 .git-diff-controls select,.git-diff-controls input{padding:4px 6px}
 .git-diff-controls input:not([type=checkbox]){width:min(240px,54vw)}
 .git-diff-controls input[type=checkbox]{width:auto;margin:0;padding:0;flex:none}
+.file-icon-button{display:inline-grid;place-items:center;width:32px;height:32px;min-width:32px;min-height:32px;padding:5px;flex-shrink:0}
+.file-action-icon{display:block;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.file-compact-button{min-height:28px;padding:3px 9px;font-size:12px}
+.project-browser .git-diff-controls{gap:6px}
+.project-browser .git-diff-controls>button:not(.file-icon-button){min-height:30px;padding:4px 8px;font-size:12px}
+.project-browser .git-diff-heading>.file-icon-button{margin-left:auto}
 .git-diff-commit,.git-diff-file h3{overflow-wrap:anywhere}
 .git-diff-grid{display:grid;grid-template-columns:minmax(130px,1fr) minmax(0,3fr);gap:12px;margin-top:12px;min-height:0;max-height:62vh}
 .git-diff-files,.git-diff-file{min-height:0;overflow:auto;border:1px solid var(--border);border-radius:6px}
@@ -564,19 +570,33 @@ html,body,#root{overflow:clip}
 .project-file-text :is(.hljs-comment,.hljs-doctag){color:var(--syntax-comment)}
 
 .project-breadcrumbs{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:10px}
-.project-breadcrumbs button{padding:4px 7px;overflow-wrap:anywhere;border-color:var(--strong-border)}
+.project-breadcrumbs button:not(.file-icon-button){padding:4px 7px;overflow-wrap:anywhere;border-color:var(--strong-border)}
+.project-breadcrumbs .file-icon-button{padding:5px}
 .project-breadcrumbs [aria-current]{padding:4px 7px;overflow-wrap:anywhere;font-weight:600}
 .project-browser-grid{min-height:220px}
+.workspace-project-panel{flex:1;min-height:0;display:flex;overflow:clip}
+.workspace-project-panel[hidden]{display:none}
+.workspace-project-panel:not([hidden]):has(.project-file-view[data-expanded]){
+ position:fixed;inset:0;z-index:20;background:var(--bg)
+}
+.project-browser-tab{display:flex;flex-direction:column;min-width:0;flex:1;padding:10px;overflow:clip}
+.project-folder-view{overflow:auto;overscroll-behavior:contain}
+.project-folder-view .project-browser-grid{display:block;min-height:0;max-height:none}
+.project-browser-tab>.project-file-view{flex:1;overflow:clip}
+.project-browser-tab .git-diff-heading{justify-content:flex-start}
+.project-browser-tab .project-file-jump input{width:8ch;max-width:100%}
+.project-browser-tab :is(.project-file-text,.project-markdown-preview,.project-file-image){flex:1;min-height:0;max-height:none;overscroll-behavior:contain}
 .project-browser-file{padding:8px}
 
 .project-file-view{display:flex;flex-direction:column;min-width:0;min-height:0}
 .project-file-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.project-file-actions button{padding:4px 8px}
+.project-file-actions button:not(.file-icon-button){min-height:30px;padding:4px 7px;font-size:12px}
+.project-file-actions .file-icon-button{width:30px;height:30px;min-width:30px;min-height:30px;padding:4px}
 .project-markdown-preview{overflow:auto;min-height:0;max-height:70vh;margin-top:10px;padding:8px 14px;border:1px solid var(--border);border-radius:6px}
 .git-diff-dialog:has(.project-file-view[data-expanded]){width:100vw;height:100vh;max-height:none;border-radius:0}
 .git-diff-dialog:has(.project-file-view[data-expanded]) .project-file-view[data-expanded]{flex:1}
 .project-file-view[data-expanded] :is(.project-file-text,.project-markdown-preview){flex:1;max-height:none}
-.project-browser:has(.project-file-view[data-expanded]) > :not(.project-browser-grid),
+.project-browser.git-diff-dialog:has(.project-file-view[data-expanded]) > :not(.project-browser-grid),
 .project-browser:has(.project-file-view[data-expanded]) .git-diff-files{display:none}
 .project-browser:has(.project-file-view[data-expanded]) .project-browser-grid{display:flex;flex:1;min-height:0;max-height:none;margin-top:0}
 .project-browser:has(.project-file-view[data-expanded]) .project-browser-file{display:flex;flex:1;border:0;padding:0}

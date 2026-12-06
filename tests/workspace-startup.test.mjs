@@ -18,7 +18,7 @@ globals.forEach((key,index)=>{
 });
 
 const output=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
- import React,{useReducer,useState} from 'react';
+ import React,{useReducer,useRef,useState} from 'react';
  import {useSessions} from './src/useSessions';
  import {useWorkspaceRecovery} from './src/useWorkspaceRecovery';
  import {initialWorkspaces,workspacesReducer} from './src/namedWorkspaces';
@@ -30,8 +30,9 @@ const output=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:
   const dispatch=action=>dispatchWorkspaces({type:'layout',id:workspaces.active,action});
   const [drafts,setDrafts]=useState({});
   const desk=useSessions(globalThis.__recoveryTest.error);
-  const recovery=useWorkspaceRecovery(workspaces,drafts,dispatchWorkspaces,setDrafts,desk.restore,globalThis.__recoveryTest.error);
-  globalThis.__recoveryTest.state={workspace,dispatch,dispatchWorkspaces,drafts,sessions:desk.sessions,desk,...recovery,setDrafts};
+  const projectViews=useRef(new Map());
+  const recovery=useWorkspaceRecovery(workspaces,drafts,dispatchWorkspaces,setDrafts,desk.restore,globalThis.__recoveryTest.error,projectViews,0);
+  globalThis.__recoveryTest.state={workspace,projectViews,dispatch,dispatchWorkspaces,drafts,sessions:desk.sessions,desk,...recovery,setDrafts};
   if(globalThis.__recoveryTest.renderSwitcher)return <>
    <WorkspaceSwitcher workspaces={workspaces} sessions={desk.sessions} disabled={!recovery.ready}
     onSwitch={id=>dispatchWorkspaces({type:'switch',id})} onCreate={()=>{}} onEdit={()=>{}}/>
@@ -54,7 +55,12 @@ test('startup restores history and drafts without launching providers or saving 
  const old=keys.map(key=>Object.getOwnPropertyDescriptor(globalThis,key));
  Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
  const calls=[],errors=[];let load;
- const snapshot={version:1,workspace:{mode:'columns',groups:[['chat'],['deleted'],[],[]],selected:['chat','deleted',null,null],focus:1},drafts:{chat:{text:'unsent text',missingAttachments:['image.png']}},recentProjects:['/project']};
+ const fileTab='project-files:default';
+ const layout={mode:'columns',groups:[['chat'],['deleted',fileTab],[],[]],selected:['chat',fileTab,null,null],focus:1};
+ const fileView={project:'/project',showHidden:false,request:{project:'/project',directory:'src',showHidden:false},
+  file:{path:'src/main.ts',line:12},fileScroll:{top:150,left:5}};
+ const snapshot={version:2,workspaces:{active:'default',entries:[{id:'default',name:'Workspace 1',project:'/project',layout}]},
+  projectViews:{[fileTab]:fileView},drafts:{chat:{text:'unsent text',missingAttachments:['image.png']}},recentProjects:['/project']};
  const fixture={error:message=>errors.push(message),invoke:async(command,args)=>{
   calls.push([command,args]);
   if(command==='load_workspace')return new Promise(resolve=>{load=resolve});
@@ -71,7 +77,9 @@ test('startup restores history and drafts without launching providers or saving 
   assert.equal(calls.some(([command])=>command==='save_workspace'),false);
   await act(async()=>load(JSON.stringify(snapshot)));
   assert.equal(fixture.state.ready,true);
-  assert.deepEqual(fixture.state.workspace.groups,[['chat'],[],[],[]]);
+  assert.deepEqual(fixture.state.workspace.groups,[['chat'],[fileTab],[],[]]);
+  assert.equal(fixture.state.workspace.selected[1],fileTab);
+  assert.deepEqual(fixture.state.projectViews.current.get(fileTab),fileView);
   assert.equal(fixture.state.workspace.mode,'columns');
   assert.equal(fixture.state.drafts.chat.text,'unsent text');
   assert.deepEqual(fixture.state.drafts.chat.missingAttachments,['image.png']);
@@ -80,6 +88,15 @@ test('startup restores history and drafts without launching providers or saving 
   const saved=JSON.parse(calls.filter(([command])=>command==='save_workspace').at(-1)[1].raw);
   assert.equal(saved.drafts.chat.text,'unsent text');
   assert.equal(saved.drafts.deleted,undefined);
+  assert.equal(saved.drafts[fileTab],undefined);
+  assert.deepEqual(saved.projectViews[fileTab],fileView);
+  assert.deepEqual(calls.filter(([command])=>command==='messages').map(([,args])=>args.id),['chat']);
+  await act(async()=>{
+   fixture.state.projectViews.current.get(fileTab).fileScroll.top=265;
+   await fixture.state.flushWorkspace();
+  });
+  const flushed=JSON.parse(calls.filter(([command])=>command==='save_workspace').at(-1)[1].raw);
+  assert.equal(flushed.projectViews[fileTab].fileScroll.top,265);
   assert.deepEqual(errors,[]);
   assert.ok(calls.every(([command])=>['load_workspace','save_workspace','history','messages','enable_workspace_recovery_guard'].includes(command)));
  }finally{
@@ -421,11 +438,16 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
   }}],
  });
  const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost/'});
+ const viewportResizes=new Map();
  const keys=['window','document','localStorage','IS_REACT_ACT_ENVIRONMENT','ResizeObserver','__recoveryTest'];
  const old=keys.map(key=>Object.getOwnPropertyDescriptor(globalThis,key));
  dom.window.matchMedia=()=>({matches:false,addEventListener(){},removeEventListener(){}});
  Object.assign(globalThis,{window:dom.window,document:dom.window.document,localStorage:dom.window.localStorage,
-  IS_REACT_ACT_ENVIRONMENT:true,ResizeObserver:class{observe(){}disconnect(){}}});
+  IS_REACT_ACT_ENVIRONMENT:true,ResizeObserver:class{
+   constructor(callback){this.callback=callback}
+   observe(element){this.element=element;viewportResizes.set(element,this.callback)}
+   disconnect(){viewportResizes.delete(this.element)}
+  }});
  localStorage.setItem('agentrance.promptTimeoutMinutes.Development','75');
  const chats=[
   {id:'one',providerId:'test',canResume:true,title:'First project review',provider:'Test ACP',cwd:'/first'},
@@ -440,14 +462,15 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
   app_channel:'Development',startup_directory:'/first',backup_profile_status:{pending:false,hasPrevious:false},
   save_workspace:null,enable_workspace_recovery_guard:null};
  const handlers=new Map(),badgeCounts=[];
- const toolPrompts=[],closedStarts=[];
- let startedSessions=0;
+ const toolPrompts=[],closedStarts=[],workspaceSaves=[];
+ let startedSessions=0,finishFileRead;
  let mcpReport=[{name:'notion-ide',status:'connecting',toolCount:null}];
  const publish=(kind,data,seq)=>handlers.get('agent-event')({payload:{session:'one',kind,data,seq}});
  globalThis.__recoveryTest={
   listen:(name,handler)=>{handlers.set(name,handler);return()=>handlers.delete(name)},
   invoke:async(command,args)=>{
    if(command==='set_pending_approval_badge'){badgeCounts.push(args.count);return}
+   if(command==='save_workspace'){workspaceSaves.push(JSON.parse(args.raw));return}
    if(command==='validate_project')return args.path;
    if(command==='new_session'){startedSessions++;return 'partial'}
    if(command==='collect_project_brief'){
@@ -458,7 +481,10 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
    if(command==='close_session'){closedStarts.push(args.id);return}
    if(command==='prompt'){toolPrompts.push(args);return}
    if(command==='mcp_servers'){assert.equal(args.id,'one');return mcpReport}
-   if(command==='read_project_file'){assert.deepEqual(args,{project:'/first',file:'src/main.ts'});return {kind:'text',text:'first\nsecond\nthird'}}
+   if(command==='list_project_directory'){assert.deepEqual(args,{project:'/first',directory:'src',showHidden:false});return {project:'/first',entries:[{name:'main.ts',directory:false}],partial:false}}
+   if(command==='read_project_file'){assert.deepEqual(args,{project:'/first',file:'src/main.ts'});return finishFileRead===undefined
+    ? new Promise(resolve=>{finishFileRead=()=>resolve({kind:'text',text:'first\nsecond\nthird'})})
+    : {kind:'text',text:'first\nsecond\nthird'}}
    if(command==='resume_session'){
     publish('permission',{request:1,agentranceConnectionId:'next',params:{toolCall:{toolCallId:'read'},options:[]}},1);
     publish('connection_started',{agentranceConnectionId:'next'},2);
@@ -472,7 +498,7 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
  const require=createRequire(import.meta.url);
  const appModule={exports:{}};
  const click=label=>act(async()=>{
-  const button=[...document.querySelectorAll('button')].find(node=>node.textContent===label);
+  const button=[...document.querySelectorAll('button')].find(node=>node.textContent===label||node.title===label||node.getAttribute('aria-label')===label);
   assert.ok(button,label);
   button.click();
  });
@@ -528,8 +554,36 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
   });
   assert.ok(clickedLink.isConnected,'pane focus must not replace the link before click');
   await act(async()=>clickedLink.click());
-  assert.equal(document.querySelector('.project-file-line[data-selected="true"]').dataset.line,'2');
-  await click('Close');
+  const filesTab=document.querySelector('[role="tab"][aria-selected="true"][data-session-tab^="project-files:"]');
+  assert.equal(filesTab.textContent,'Project files');
+  assert.ok(document.querySelector('.workspace-project-panel:not([hidden])'));
+  await act(async()=>document.querySelector('[role="tab"][data-session-tab="one"]').click());
+  await act(async()=>finishFileRead());
+  const code=document.querySelector('.project-file-text');
+  const citedLine=code.querySelector('[data-selected]');
+  assert.equal(citedLine.dataset.line,'2');
+  assert.equal(code.scrollTop,0);
+  Object.defineProperty(code,'clientHeight',{get:()=>code.closest('[hidden]')?0:100});
+  code.getBoundingClientRect=()=>({top:20});
+  citedLine.getBoundingClientRect=()=>({top:200,height:20});
+  await act(async()=>filesTab.click());
+  viewportResizes.get(code)?.();
+  assert.equal(code.scrollTop,140);
+  assert.equal(viewportResizes.has(code),false);
+  const beforeScroll=workspaceSaves.length;
+  await act(async()=>{
+   for(const top of [25,30,32]){
+    code.scrollTop=top;
+    code.dispatchEvent(new window.Event('scroll'));
+   }
+  });
+  assert.equal(workspaceSaves.length,beforeScroll);
+  await act(async()=>new Promise(resolve=>setTimeout(resolve,300)));
+  assert.equal(workspaceSaves.length,beforeScroll+1);
+  assert.equal(workspaceSaves.at(-1).projectViews['project-files:one'].fileScroll.top,32);
+  await act(async()=>document.querySelector('[role="tab"][data-session-tab="one"]').click());
+  assert.ok(document.querySelector('.workspace-project-panel[hidden]'));
+  assert.equal(document.querySelector('.project-file-text'),code);
   assert.deepEqual(badgeCounts,[0,1]);
   const workspace=document.querySelector('select[aria-label="Workspace"]');
   await act(async()=>{workspace.value='two';workspace.dispatchEvent(new window.Event('change',{bubbles:true}))});
@@ -541,6 +595,43 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
   assert.deepEqual(badgeCounts,[0,1,0]);
   await click('Close');
   await act(async()=>{workspace.value='one';workspace.dispatchEvent(new window.Event('change',{bubbles:true}))});
+  assert.equal(document.querySelectorAll('[data-session-tab^="project-files:"]').length,1);
+  await act(async()=>document.querySelector('summary[aria-label="Menu"]').click());
+  await click('Project files…');
+  const restoredCode=document.querySelector('.project-file-text');
+  Object.defineProperty(restoredCode,'clientHeight',{value:100});
+  viewportResizes.get(restoredCode)?.();
+  assert.equal(restoredCode.scrollTop,32);
+  assert.equal(document.querySelector('.project-file-line[data-selected="true"]').dataset.line,'2');
+  assert.equal(document.querySelectorAll('[data-session-tab^="project-files:"]').length,1);
+  await click('Back to folder');
+  const folder=document.querySelector('.project-folder-view');
+  assert.equal(folder.hidden,false);
+  assert.equal(folder.querySelector('[aria-current="location"]').textContent,'src');
+  const fileButton=folder.querySelector('button[title="main.ts"]');
+  const originalScrollIntoView=window.HTMLElement.prototype.scrollIntoView;
+  window.HTMLElement.prototype.scrollIntoView=function(){
+   assert.ok(!this.matches('.project-file-line'),'file navigation must not scroll ancestor panes');
+  };
+  try{
+   await act(async()=>fileButton.click());
+   assert.equal(folder.hidden,true);
+   assert.equal(document.activeElement.getAttribute('aria-label'),'Back to folder');
+   const source=document.querySelector('.project-file-text');
+   assert.match(source.textContent,/first/);
+   Object.defineProperty(source,'clientHeight',{value:100});
+   source.getBoundingClientRect=()=>({top:20});
+   source.querySelector('[data-selected]').getBoundingClientRect=()=>({top:200,height:20});
+   await click('Go');
+   assert.equal(source.scrollTop,140);
+   await act(async()=>source.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true})));
+   assert.equal(folder.hidden,false);
+   assert.equal(document.activeElement,fileButton);
+  }finally{
+   window.HTMLElement.prototype.scrollIntoView=originalScrollIntoView;
+  }
+  await act(async()=>document.querySelector('[aria-label="Close Project files"]').click());
+  assert.equal(document.querySelector('.workspace-project-panel'),null);
   await act(async()=>publish('done',null,5));
   await click('Compare…');
   const recipients=document.querySelector('.compare-mode select');

@@ -4,9 +4,11 @@ import type {SourceToken} from '../sourceHighlight';
 import {FindBar,findPattern,useFind} from './FindBar';
 import {AnswerMarkdown} from './AnswerMarkdown';
 import {OpenEditorButtons} from './OpenEditorButtons';
+import {FileActionIcon} from './FileActionIcon';
 
 type ProjectFile={kind:'text';text:string}|{kind:'image';src:string};
 
+export type ProjectFileScroll={top?:number;left?:number};
 export type ProjectFileLocation={path:string;line:number};
 
 function renderLine(text:string,tokens:SourceToken[]|undefined,pattern:RegExp|null){
@@ -41,8 +43,8 @@ function renderLine(text:string,tokens:SourceToken[]|undefined,pattern:RegExp|nu
  });
 }
 
-export function ProjectFileView({project,location,onBack,headingId='git-diff-title',backLabel='Back to diff'}:{
- project:string;location:ProjectFileLocation;onBack:()=>void;headingId?:string;backLabel?:string;
+export function ProjectFileView({project,location,onBack,headingId='git-diff-title',backLabel='Back to diff',scrollPosition,onScrollPositionChange,backFirst=false}:{
+ project:string;location:ProjectFileLocation;onBack:()=>void;headingId?:string;backLabel?:string;scrollPosition?:ProjectFileScroll;onScrollPositionChange?:()=>void;backFirst?:boolean;
 }){
  const [content,setContent]=useState<ProjectFile|null>(null);
  const text=content?.kind==='text'?content.text:null;
@@ -58,9 +60,11 @@ export function ProjectFileView({project,location,onBack,headingId='git-diff-tit
  const foundLine=useRef<HTMLSpanElement>(null);
  const markdown=/\.(md|markdown)$/i.test(location.path);
  const target=useRef<HTMLSpanElement>(null);
+ const viewport=useRef<HTMLElement|null>(null);
+ const restored=useRef(false);
  const back=useRef<HTMLButtonElement>(null);
  useEffect(()=>{
-  back.current?.focus();
+  if(!back.current?.closest('[hidden]'))back.current?.focus({preventScroll:true});
   let active=true;
   void invoke<ProjectFile>('read_project_file',{project,file:location.path})
    .then(value=>{if(active)setContent(value)})
@@ -78,44 +82,75 @@ export function ProjectFileView({project,location,onBack,headingId='git-diff-tit
  const lines=React.useMemo(()=>text?.split(/\r?\n/)??null,[text]);
  const find=useFind(finding&&lines?lines:[]);
  const pattern=React.useMemo(()=>finding?findPattern(find.query,true):null,[finding,find.query]);
+ function centerLine(element:HTMLElement|null){
+  const area=viewport.current;
+  if(!area?.clientHeight||!element||!area.contains(element))return;
+  const row=element.getBoundingClientRect();
+  area.scrollTop+=row.top-area.getBoundingClientRect().top-area.clientTop+(row.height-area.clientHeight)/2;
+ }
  useEffect(()=>{
-  if(finding)foundLine.current?.scrollIntoView?.({block:'center'});
+  if(finding)centerLine(foundLine.current);
  },[finding,find.active,find.query]);
  useEffect(()=>{
-  target.current?.scrollIntoView?.({block:'center'});
- },[text,line,preview]);
+  const area=viewport.current;
+  if(!content||!area)return;
+  function positionWhenVisible(){
+   if(!area?.clientHeight||area.closest('[hidden]'))return false;
+   if(!restored.current&&scrollPosition?.top!==undefined){
+    area.scrollTop=scrollPosition.top;
+    area.scrollLeft=scrollPosition.left??0;
+   }else centerLine(target.current);
+   restored.current=true;
+   return true;
+  }
+  if(positionWhenVisible())return;
+  const observer=new ResizeObserver(()=>{
+   if(positionWhenVisible())observer.disconnect();
+  });
+  observer.observe(area);
+  return()=>observer.disconnect();
+ },[content,line,preview]);
+ function rememberScroll(event:React.UIEvent<HTMLElement>){
+  if(!scrollPosition||event.currentTarget.closest('[hidden]'))return;
+  const {scrollTop,scrollLeft}=event.currentTarget;
+  if(scrollPosition.top===scrollTop&&scrollPosition.left===scrollLeft)return;
+  scrollPosition.top=scrollTop;
+  scrollPosition.left=scrollLeft;
+  onScrollPositionChange?.();
+ }
+ const backButton=<button className="file-icon-button" ref={back} type="button" aria-label={backLabel} title={backLabel} onClick={onBack}><FileActionIcon name="back"/></button>;
  const requestedLine=Number(jump);
  const validLine=!!lines&&Number.isInteger(requestedLine)&&requestedLine>=1&&requestedLine<=lines.length;
  return <div className="project-file-view" data-expanded={expanded||undefined} onKeyDown={event=>{
   if(text&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='f'){
-   event.preventDefault();event.stopPropagation();setPreview(false);setFinding(true);findInput.current?.focus();
+   event.preventDefault();event.stopPropagation();setPreview(false);setFinding(true);findInput.current?.focus({preventScroll:true});
   }
   if(expanded&&event.key==='Escape'){
    event.preventDefault();event.stopPropagation();setExpanded(false);
   }
  }}>
-  <div className="git-diff-heading"><h2 id={headingId}>Working file</h2>
+  <div className="git-diff-heading">{backFirst&&backButton}<h2 id={headingId}>Working file</h2>
    <div className="project-file-actions">
     <OpenEditorButtons project={project} file={location.path}/>
-    {markdown&&text&&<button type="button" onClick={()=>{setPreview(value=>!value);setFinding(false)}}>{preview?'Show source':'Preview Markdown'}</button>}
-    {text&&<button ref={findButton} type="button" aria-expanded={finding} onClick={()=>{setPreview(false);setFinding(value=>!value)}}>Find in file</button>}
-    <button type="button" aria-expanded={expanded} onClick={()=>setExpanded(value=>!value)}>{expanded?'Exit full screen':'Full screen'}</button>
-    <button ref={back} type="button" onClick={onBack}>{backLabel}</button>
+    {markdown&&text&&<button className="file-icon-button" type="button" aria-label={preview?'Show source':'Preview Markdown'} title={preview?'Show source':'Preview Markdown'} onClick={()=>{setPreview(value=>!value);setFinding(false)}}><FileActionIcon name={preview?'code':'markdown'}/></button>}
+    {text&&<button className="file-icon-button" ref={findButton} type="button" aria-label="Find in file" title="Find in file" aria-expanded={finding} onClick={()=>{setPreview(false);setFinding(value=>!value)}}><FileActionIcon name="find"/></button>}
+    <button className="file-icon-button" type="button" aria-label={expanded?'Exit full screen':'Full screen'} title={expanded?'Exit full screen':'Full screen'} aria-expanded={expanded} onClick={()=>setExpanded(value=>!value)}><FileActionIcon name={expanded?'collapse':'expand'}/></button>
+    {!backFirst&&backButton}
    </div></div>
   <p className="project-file-path" title={project}>{location.path}</p>
-  {finding&&<FindBar label="Find in file" find={find} inputRef={findInput} onClose={()=>{setFinding(false);findButton.current?.focus()}}/>}
+  {finding&&<FindBar label="Find in file" find={find} inputRef={findInput} onClose={()=>{setFinding(false);findButton.current?.focus({preventScroll:true})}}/>}
   {lines&&line>lines.length&&<p role="status">Line {line} is outside this version of the file.</p>}
-  {lines&&!preview&&<form className="git-diff-controls" onSubmit={event=>{event.preventDefault();if(validLine){if(requestedLine===line)target.current?.scrollIntoView?.({block:'center'});else setLine(requestedLine)}}}>
+  {lines&&!preview&&<form className="git-diff-controls project-file-jump" onSubmit={event=>{event.preventDefault();if(validLine){if(requestedLine===line)centerLine(target.current);else setLine(requestedLine)}}}>
    <label>Go to line <input type="number" min={1} max={lines.length} value={jump} onChange={event=>setJump(event.target.value)}/></label>
-   <button type="submit" disabled={!validLine}>Go</button>
+   <button className="file-compact-button" type="submit" disabled={!validLine}>Go</button>
   </form>}
   {error?<p className="error" role="alert">{error}</p>:content===null?<p role="status">Loading working file…</p>:
-   content.kind==='image'?<div className="project-file-image">
+   content.kind==='image'?<div className="project-file-image" ref={element=>{viewport.current=element}} onScroll={rememberScroll}>
     <img src={content.src} alt={location.path} onError={()=>setError('Could not display the image preview.')}/>
    </div>:
    text===''?<p role="status">This file is empty.</p>:
-   preview?<div className="project-markdown-preview" tabIndex={0} aria-label="Markdown preview"><AnswerMarkdown text={content.text}/></div>:
-    <pre className="project-file-text" tabIndex={0} aria-label="Read-only source code"><code>{lines?.map((content,index)=>{
+   preview?<div className="project-markdown-preview" ref={element=>{viewport.current=element}} onScroll={rememberScroll} tabIndex={0} aria-label="Markdown preview"><AnswerMarkdown text={content.text}/></div>:
+    <pre className="project-file-text" ref={element=>{viewport.current=element}} onScroll={rememberScroll} tabIndex={0} aria-label="Read-only source code"><code>{lines?.map((content,index)=>{
      const selected=index+1===line;
      return <span className="project-file-line" key={index} data-line={index+1} data-selected={selected||undefined} data-find-active={finding&&find.active===index||undefined} ref={element=>{
       if(selected)target.current=element;

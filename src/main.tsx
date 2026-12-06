@@ -5,6 +5,7 @@ import {withSavedProviders} from './providerSetup';
 import {useTheme} from './useTheme';
 import {EditorPreference,useEditorPreference} from './useEditorPreference';
 import {useProviders} from './useProviders';
+import type {ProjectBrowserState} from './components/ProjectBrowserDialog';
 import type {ProjectFileLocation} from './components/ProjectFileView';
 import type {ConversationFindRequest} from './components/SessionPane';
 import {WorkspaceLayout} from './components/WorkspaceLayout';
@@ -23,16 +24,15 @@ import {Sidebar} from './components/Sidebar';
 import {CompareDialog} from './components/CompareDialog';
 import {NewSessionDialog} from './components/NewSessionDialog';
 import {CloseRecoveryDialog} from './components/CloseRecoveryDialog';
-import {projectChoices,initialProject,providersAtProject} from './projects';
+import {projectChoices,initialProject,providersAtProject,absoluteProject} from './projects';
 import type {Provider} from './types';
 import {ProviderSettings} from './components/ProviderSettings';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import './style.css';
-import {type LayoutMode,type WorkspaceAction,paneCount} from './workspace';
+import {type LayoutMode,type WorkspaceAction,paneCount,isProjectFilesTab,projectFilesTabId} from './workspace';
 import {initialWorkspaces,workspacesReducer} from './namedWorkspaces';
 import {type Drafts} from './drafts';
 const ConversationSearchDialog=lazy(()=>import('./components/ConversationSearchDialog'));
-const ProjectBrowserDialog=lazy(()=>import('./components/ProjectBrowserDialog'));
 const ReferencedFileDialog=lazy(()=>import('./components/ReferencedFileDialog'));
 const GitDiffDialog=lazy(()=>import('./components/GitDiffDialog'));
 
@@ -49,9 +49,16 @@ function App() {
   },[]);
   const [comparison,setComparison]=useState(false);
   const [gitDiff,setGitDiff]=useState(false);
-  const [projectFiles,setProjectFiles]=useState(false);
+  const projectViews=useRef(new Map<string,ProjectBrowserState>());
+  const [projectViewsVersion,projectViewChanged]=useReducer((version:number)=>version+1,0);
+  const projectScrollSave=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+  useEffect(()=>()=>clearTimeout(projectScrollSave.current),[]);
+  function saveProjectScroll(){
+    clearTimeout(projectScrollSave.current);
+    projectScrollSave.current=setTimeout(projectViewChanged,250);
+  }
+  const [projectViewRevision,setProjectViewRevision]=useState(0);
   const [reference,setReference]=useState<{project:string;location:ProjectFileLocation}|null>(null);
-  const openReference=useCallback((location:ProjectFileLocation,project:string)=>setReference({project,location}),[]);
   const [searchConversations,setSearchConversations]=useState(false);
   const [findRequest,setFindRequest]=useState<ConversationFindRequest|null>(null);
   const [newSession,setNewSession]=useState(false);
@@ -109,20 +116,44 @@ function App() {
       console.debug('Unable to update the pending approval badge',error);
     });
   },[pendingApprovalCount]);
-  const recovery=useWorkspaceRecovery(workspaces,drafts,dispatchWorkspaces,setDrafts,desk.restore,setError);
+  const recovery=useWorkspaceRecovery(workspaces,drafts,dispatchWorkspaces,setDrafts,desk.restore,setError,projectViews,projectViewsVersion);
   const theme=useTheme(channel);
   const editor=useEditorPreference(channel);
   useEffect(()=>{if(needsSetup)setSettings(true)},[needsSetup]);
   const sessionIds=desk.sessions.map(s=>s.id).join(',');
-  useEffect(()=>{if(!recovery.ready)return;dispatchWorkspaces({type:'retain',ids:desk.sessions.map(s=>s.id)});setDrafts(d=>Object.fromEntries(desk.sessions.map(s=>[s.id,d[s.id]??{text:'',revision:0,attachments:[]}])))},[sessionIds,recovery.ready]);
-  const visible=workspace.selected.filter((id,p)=>id&&(p<paneCount(workspace.mode))) as string[];
-  const workspaceTabs=workspace.groups.flat();
+  useEffect(()=>{if(!recovery.ready)return;dispatchWorkspaces({type:'retain',ids:[...desk.sessions.map(s=>s.id),...workspaces.entries.flatMap(entry=>entry.layout.groups.flat().filter(isProjectFilesTab))]});setDrafts(d=>Object.fromEntries(desk.sessions.map(s=>[s.id,d[s.id]??{text:'',revision:0,attachments:[]}])))},[sessionIds,recovery.ready]);
+  const visible=workspace.selected.filter((id,p)=>id&&!isProjectFilesTab(id)&&(p<paneCount(workspace.mode))) as string[];
+  const workspaceTabs=workspace.groups.flat().filter(id=>!isProjectFilesTab(id));
   const activeIds=new Set(workspaceTabs);
   const activeSessions=desk.sessions.filter(session=>activeIds.has(session.id));
   const projects=projectChoices(recovery.recentProjects,providers,desk.past);
   const focusedProject=activeSessions.find(session=>session.id===workspace.selected[workspace.focus])?.cwd;
   const workspaceProject=active.project||focusedProject||(active.id==='default'?recovery.recentProjects[0]:undefined);
   const defaultProject=(choices:Provider[])=>workspaceProject||initialProject(choices,[]);
+  const projectTabId=projectFilesTabId(active.id);
+  const projectPane=workspace.groups.findIndex(group=>group.includes(projectTabId));
+  const projectView=projectViews.current.get(projectTabId);
+  function selectProjectTab(){
+    dispatch(projectPane<0?{type:'open',ids:[projectTabId]}:{type:'select',pane:projectPane,id:projectTabId});
+  }
+  function openProjectFiles(){
+    if(projectPane<0){
+      const project=focusedProject||defaultProject(providers);
+      projectViews.current.set(projectTabId,{project,showHidden:false,
+        request:absoluteProject(project)?{project,directory:'',showHidden:false}:null,file:null,fileScroll:{}});
+    }
+    selectProjectTab();
+  }
+  const openReference=useCallback((location:ProjectFileLocation,project:string)=>{
+    const projectView=projectViews.current.get(projectTabId);
+    const root=projectPane>=0?projectView?.request?.project:active.project;
+    if(root&&root!==project){setReference({project,location});return}
+    const showHidden=projectView?.showHidden??false;
+    const directory=location.path.split('/').slice(0,-1).join('/');
+    projectViews.current.set(projectTabId,{project,showHidden,request:{project,directory,showHidden},file:location,fileScroll:{}});
+    setProjectViewRevision(value=>value+1);
+    dispatchWorkspaces({type:'layout',id:active.id,action:projectPane<0?{type:'open',ids:[projectTabId]}:{type:'select',pane:projectPane,id:projectTabId}});
+  },[active.id,active.project,projectTabId,projectPane]);
   return <EditorPreference.Provider value={editor.editor}><div className="app" inert={recovery.closing||!!recovery.closeError?true:undefined}>
     <Sidebar collapsed={sidebarCollapsed} onToggle={()=>setSidebarCollapsed(value=>!value)} hasProviders={providers.length>0} providers={providers} past={desk.past} panes={visible} workspaceTabs={workspaceTabs} starting={desk.starting||!recovery.ready}
       busyIds={desk.sessions.filter(s=>s.busy||s.correcting||s.compacting||s.resuming||s.changingAgent||s.changingModel).map(s=>s.id)} onRename={desk.rename} onDelete={desk.remove}
@@ -135,14 +166,17 @@ function App() {
         <button className="workspace-overview-action" type="button" disabled={!recovery.ready} onClick={()=>setOverview(true)}>Overview</button>
         {channel==='Development'&&<span className="development-badge">DEV</span>}</div><div className="header-actions">
         <button disabled={!recovery.ready||desk.starting||!providers.length} onClick={()=>{withSavedProviders(ready,needsSetup,()=>setSettings(true),()=>setComparison(true))}}>Compare…</button>
-        <label className="layout-label">Layout <select aria-label="Conversation layout" value={workspace.mode} onChange={e=>dispatch({type:'mode',mode:e.target.value as LayoutMode})}><option value="single">Single pane</option><option value="columns">Side by side</option><option value="rows">Stacked</option><option value="three">Three panes</option><option value="grid">Four panes (grid)</option></select></label><AppMenu onSearchConversations={recovery.ready?()=>setSearchConversations(true):undefined} onProjectFiles={recovery.ready?()=>setProjectFiles(true):undefined} onGitDiff={recovery.ready?()=>setGitDiff(true):undefined} onProviderSession={ready&&recovery.ready&&!desk.starting?()=>withSavedProviders(ready,needsSetup,()=>setSettings(true),()=>setProviderSessions(true)):undefined} onBackup={()=>setBackup(true)} settingsReady={ready} onSettings={()=>setSettings(true)} onHelp={()=>setHelp({topic:'start'})}/></div>
+        <label className="layout-label">Layout <select aria-label="Conversation layout" value={workspace.mode} onChange={e=>dispatch({type:'mode',mode:e.target.value as LayoutMode})}><option value="single">Single pane</option><option value="columns">Side by side</option><option value="rows">Stacked</option><option value="three">Three panes</option><option value="grid">Four panes (grid)</option></select></label><AppMenu onSearchConversations={recovery.ready?()=>setSearchConversations(true):undefined} onProjectFiles={recovery.ready?openProjectFiles:undefined} onGitDiff={recovery.ready?()=>setGitDiff(true):undefined} onProviderSession={ready&&recovery.ready&&!desk.starting?()=>withSavedProviders(ready,needsSetup,()=>setSettings(true),()=>setProviderSessions(true)):undefined} onBackup={()=>setBackup(true)} settingsReady={ready} onSettings={()=>setSettings(true)} onHelp={()=>setHelp({topic:'start'})}/></div>
       </header>
       {backupProfile?.pending&&<div className="restore-notice">
         <span role="status">Restore or profile switch pending. Reopen Agentrance to apply it.</span>
         <button disabled={cancellingRestore} onClick={()=>void cancelRestore()}>Cancel restore</button>
       </div>}
       {error && <div role="alert" className="error"><button onClick={() => setError('')}>Dismiss</button>{(typeof error==='string'?[error]:error).map((text,index)=><ProviderError key={index} text={text}/>)}</div>}
-      <WorkspaceLayout canMarkReplySeen={windowFocused&&!overview} overviewJump={overviewJump} onOverviewJumpHandled={()=>setOverviewJump(null)} onOpenFile={openReference} findRequest={findRequest} onFindHandled={()=>setFindRequest(null)} workspaceId={active.id} workspace={workspace} dispatch={dispatch} desk={desk} providers={providers} drafts={drafts} setDrafts={setDrafts} onHelp={(id,topic)=>setHelp({topic:topic??'models',sessionId:id})}/>
+      <WorkspaceLayout projectTab={projectPane>=0?{id:projectTabId,revision:projectViewRevision,projects,state:projectView,
+        onChange:state=>{projectViews.current.set(projectTabId,state);projectViewChanged()},
+        onScrollPositionChange:saveProjectScroll,
+        onClose:()=>{projectViews.current.delete(projectTabId);dispatch({type:'close',id:projectTabId})}}:undefined} canMarkReplySeen={windowFocused&&!overview} overviewJump={overviewJump} onOverviewJumpHandled={()=>setOverviewJump(null)} onOpenFile={openReference} findRequest={findRequest} onFindHandled={()=>setFindRequest(null)} workspaceId={active.id} workspace={workspace} dispatch={dispatch} desk={desk} providers={providers} drafts={drafts} setDrafts={setDrafts} onHelp={(id,topic)=>setHelp({topic:topic??'models',sessionId:id})}/>
     </main>
     {overview&&<WorkspaceOverview workspaces={workspaces} sessions={desk.sessions} onClose={()=>setOverview(false)}
       onOpen={(id,jumpToLatest)=>{
@@ -152,7 +186,7 @@ function App() {
         setOverview(false);
       }}/>}
     {workspaceDialog&&<WorkspaceDialog entry={workspaceDialog==='edit'?active:undefined} entries={workspaces.entries} projects={projects}
-      onDelete={()=>{dispatchWorkspaces({type:'delete',id:active.id});setWorkspaceDialog(null)}}
+      onDelete={()=>{projectViews.current.delete(projectTabId);dispatch({type:'close',id:projectTabId});dispatchWorkspaces({type:'delete',id:active.id});setWorkspaceDialog(null)}}
       onClose={()=>setWorkspaceDialog(null)} onSave={(name,project)=>{
         if(workspaceDialog==='new')dispatchWorkspaces({type:'create',id:crypto.randomUUID(),name,project});
         else dispatchWorkspaces({type:'edit',id:active.id,name,project});
@@ -185,7 +219,6 @@ function App() {
       });
     }}/></Suspense>}
     {reference&&<Suspense fallback={null}><ReferencedFileDialog {...reference} onClose={()=>setReference(null)}/></Suspense>}
-    {projectFiles&&<Suspense fallback={null}><ProjectBrowserDialog initialProject={focusedProject||defaultProject(providers)} projects={projects} onClose={()=>setProjectFiles(false)}/></Suspense>}
     {gitDiff&&<Suspense fallback={null}><GitDiffDialog initialProject={focusedProject||defaultProject(providers)} projects={projects} onClose={()=>setGitDiff(false)}/></Suspense>}
     {help&&<HelpDialog initialTopic={help.topic} initialSessionId={help.sessionId} sessions={activeSessions} onClose={()=>setHelp(null)}/>}
     {providerSessions&&<ProviderSessionsDialog providers={providers} selected={selected} workspaceProject={workspaceProject} projects={projects} onClose={()=>setProviderSessions(false)}

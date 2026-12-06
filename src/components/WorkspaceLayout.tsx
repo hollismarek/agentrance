@@ -15,11 +15,16 @@ import {ErrorBoundary} from './ErrorBoundary';
 import type {TranscriptPositions} from '../useTranscriptScroll';
 import {ConversationTab} from './ConversationTab';
 
+import type {ProjectBrowserState} from './ProjectBrowserDialog';
+
+const ProjectBrowser=React.lazy(()=>import('./ProjectBrowserDialog'));
 const stackedPaneMinimum=360;
 const dividerSize=7;
 
-export function WorkspaceLayout({workspaceId='default',workspace,dispatch,desk,providers,drafts,setDrafts,onHelp,findRequest,onFindHandled,onOpenFile,canMarkReplySeen,overviewJump,onOverviewJumpHandled}:{
+export function WorkspaceLayout({workspaceId='default',projectTab,workspace,dispatch,desk,providers,drafts,setDrafts,onHelp,findRequest,onFindHandled,onOpenFile,canMarkReplySeen,overviewJump,onOverviewJumpHandled}:{
   workspaceId?:string;
+  projectTab?:{id:string;revision:number;projects:string[];state?:ProjectBrowserState;
+    onChange:(state:ProjectBrowserState)=>void;onScrollPositionChange:()=>void;onClose:()=>void};
   onOpenFile?:(location:ProjectFileLocation,project:string)=>void;
   workspace:typeof initialWorkspace;
   dispatch:React.Dispatch<Parameters<typeof workspaceReducer>[1]>;
@@ -59,8 +64,8 @@ export function WorkspaceLayout({workspaceId='default',workspace,dispatch,desk,p
   },[moveMenu]);
   useEffect(()=>setMoveMenu(null),[workspaceId,workspace.mode]);
   useEffect(()=>{
-    if(moveMenu&&(!workspace.groups.some(group=>group.includes(moveMenu.id))||!desk.sessions.some(session=>session.id===moveMenu.id)))setMoveMenu(null);
-  },[moveMenu,workspace.groups,desk.sessions]);
+    if(moveMenu&&(!workspace.groups.some(group=>group.includes(moveMenu.id))||(moveMenu.id!==projectTab?.id&&!desk.sessions.some(session=>session.id===moveMenu.id))))setMoveMenu(null);
+  },[moveMenu,workspace.groups,desk.sessions,projectTab?.id]);
   const paneIndices=Array.from({length:count},(_,i)=>i).filter(p=>focusedPane===null||p===focusedPane);
   const [ratios,setRatios]=useState<Record<string,number>>({});
   const preferredRatio=ratios[workspaceId]??50;
@@ -135,7 +140,19 @@ export function WorkspaceLayout({workspaceId='default',workspace,dispatch,desk,p
               onKeyDown={e=>{if(canResize&&['ArrowLeft','ArrowUp','ArrowRight','ArrowDown','Home'].includes(e.key)){e.preventDefault();setRatio(e.key==='Home'?50:clampRatio(ratio+(['ArrowLeft','ArrowUp'].includes(e.key)?-5:5)))}}}/>}
             <section aria-label={`Conversation pane ${p+1}`} className={`workspace-pane ${workspace.focus===p?'focused':''}`} style={{flex:`${count!==2||focusedPane!==null?1:p===0?ratio:100-ratio} 1 0%`,minHeight:stacked?stackedPaneMinimum:undefined}} onFocusCapture={()=>dispatch({type:'focus',pane:p})} onPointerDown={()=>dispatch({type:'focus',pane:p})}>
               <div className={`pane-tabbar${dropTargetPane===p?' drop-target':''}`} onDragOver={event=>dragOverPane(p,event)} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node))setDropTargetPane(null)}} onDrop={event=>dropOnPane(p,event)}>
-                <div className="tabs" role="tablist" aria-label={`Pane ${p+1} conversations`}>{workspace.groups[p].map(tabId=>{
+                <div className="tabs" role="tablist" aria-label={`Pane ${p+1} tabs`}>{workspace.groups[p].map(tabId=>{
+                  if(projectTab?.id===tabId)return <div className="session-tab" key={tabId}>
+                    <button type="button" role="tab" aria-selected={tabId===id} aria-haspopup={count>1?'menu':undefined}
+                      data-session-tab={tabId} className={tabId===id?'active':''} draggable={count>1}
+                      onClick={()=>dispatch({type:'select',pane:p,id:tabId})}
+                      onDragStart={event=>{event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',tabId);draggedTab.current=tabId}}
+                      onDragEnd={()=>{draggedTab.current=null;setDropTargetPane(null)}}
+                      onContextMenu={event=>{if(count>1){event.preventDefault();openMoveMenu(tabId,p,event.currentTarget)}}}
+                      onKeyDown={event=>{if(count>1&&(event.key==='ContextMenu'||event.key==='F10'&&event.shiftKey)){event.preventDefault();openMoveMenu(tabId,p,event.currentTarget)}}}>
+                      <span className="tab-title">Project files</span>
+                    </button>
+                    <button type="button" className="session-tab-close" aria-label="Close Project files" onClick={projectTab.onClose}>×</button>
+                  </div>;
                   const tab=desk.sessions.find(s=>s.id===tabId);if(!tab)return null;
                   return <ConversationTab key={tabId} session={tab} provider={resumeProvider(providers,tab)} selected={tabId===id} pane={p} canMove={count>1}
                     onSelect={()=>dispatch({type:'select',pane:p,id:tabId})} onClose={()=>void desk.close(tabId)}
@@ -148,6 +165,13 @@ export function WorkspaceLayout({workspaceId='default',workspace,dispatch,desk,p
                   </button>}
                 </div>
               </div>
+              {projectTab&&workspace.groups[p].includes(projectTab.id)&&
+                <div className="workspace-project-panel" role="tabpanel" aria-label="Project files" hidden={id!==projectTab.id}>
+                  <React.Suspense fallback={<p role="status">Loading project files…</p>}>
+                    <ProjectBrowser key={`${projectTab.id}:${projectTab.revision}`} embedded initialProject={projectTab.state?.project??''}
+                      projects={projectTab.projects} onClose={projectTab.onClose} view={{state:projectTab.state,onChange:projectTab.onChange,onScrollPositionChange:projectTab.onScrollPositionChange}}/>
+                  </React.Suspense>
+                </div>}
               {session&&id?<>
                 <ErrorBoundary key={id} label={`${session.provider} conversation`}>
                   <SessionPane onLatestSeen={canMarkReplySeen&&p===workspace.focus?()=>desk.markReplySeen(id):undefined} jumpToLatest={overviewJump===id} onJumpHandled={onOverviewJumpHandled} signInProvider={provider} retryBlocked={!!(text||drafts[id]?.attachments?.length||drafts[id]?.missingAttachments?.length||fileLoading[id])}
@@ -168,12 +192,12 @@ export function WorkspaceLayout({workspaceId='default',workspace,dispatch,desk,p
                     </div>}
                     <Composer key={id} secondaryAction={<><ContextMeter session={session}/><CompactContextButton session={session} onCompact={route=>void (route==='kiro'?desk.compactKiro(id):desk.send([id],'/compact'))}/></>} commandEvents={session.live?session.items:undefined} onAttachmentBusy={busy=>setFileLoading(all=>{const next={...all};const count=pendingReadCount(next[id]??0,busy);if(count)next[id]=count;else delete next[id];return next})} attachments={drafts[id]?.attachments??[]} onAttachments={files=>setDrafts(d=>setAttachments(d,id,files))} text={text} onText={value=>setDrafts(d=>editDraft(d,id,value))} canSend={!!canSend} sendOnEnter={!session.busy&&!session.correcting} sendLabel={session.correcting?'Stopping…':session.busy&&session.canCorrect?'Stop and send correction':'Send'} label={`Message to ${session.provider}`} onSend={()=>{if(canSend){const revision=drafts[id]?.revision??0;const attachments=drafts[id]?.attachments??[];void desk.send([id],text,attachments,{},[],()=>setDrafts(d=>clearRecordedDraft(d,id,revision)),session.busy)}}}/>
                   </SessionPane>
-                </ErrorBoundary></>:<div className="empty"><h2>{workspace.groups.some(group=>group.length)?'Choose a conversation':'A second perspective starts here.'}</h2><p>{workspace.mode==='single'?'Start a session or open a chat from history.':'Click this pane, then start a session or open a chat from history.'}</p></div>}
+                </ErrorBoundary></>:id===projectTab?.id?null:<div className="empty"><h2>{workspace.groups.some(group=>group.length)?'Choose a conversation':'A second perspective starts here.'}</h2><p>{workspace.mode==='single'?'Start a session or open a chat from history.':'Click this pane, then start a session or open a chat from history.'}</p></div>}
             </section>
           </React.Fragment>;
         })}
       </div>
-      {moveMenu&&<div ref={moveMenuRef} role="menu" aria-label={`Move conversation to another pane`} className="tab-move-menu" style={{left:moveMenu.left,top:moveMenu.top}}
+      {moveMenu&&<div ref={moveMenuRef} role="menu" aria-label={moveMenu.id===projectTab?.id?'Move Project files to another pane':'Move conversation to another pane'} className="tab-move-menu" style={{left:moveMenu.left,top:moveMenu.top}}
         onKeyDown={event=>{
           const options=Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
           const index=options.indexOf(document.activeElement as HTMLButtonElement);

@@ -64,7 +64,7 @@ implemented.
 - SQLite conversation history, rename/delete, and continuation when supported by
   the provider's saved-session capabilities.
 - Read-only Git diffs for staged changes, unstaged changes, and individual commits.
-- Browse project folders with hidden and Git-ignored entries filtered by default.
+- Browse project folders in a read-only **Project files** tab from the app menu. Hidden and Git-ignored entries are filtered by default.
 - Preview PNG, JPEG, GIF, WebP, SVG, ICO, and PNG-backed ICNS images in the
   project browser or from a Git diff.
 - Open the current working file from a diff or the project browser, with syntax highlighting, line numbers and Go to line.
