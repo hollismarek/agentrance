@@ -41,6 +41,8 @@ struct Provider {
     executable: String,
     args: Vec<String>,
     env: HashMap<String, String>,
+    #[serde(default, rename = "pathAdditions", skip_serializing_if = "Vec::is_empty")]
+    path_additions: Vec<String>,
     cwd: String,
 }
 struct AppState {
@@ -671,6 +673,8 @@ fn main() {
             history_search::search_conversations,
             app_channel,
             discover_providers,
+            platform::inherited_environment_names,
+            platform::inherited_environment_value,
             load_provider_settings,
             save_provider_settings,
             load_workspace,
@@ -690,6 +694,7 @@ fn main() {
             compact_kiro,
             mcp_servers,
             connection_diagnostics::connection_diagnostics,
+            connection_diagnostics::connection_environment,
             connection_diagnostics::failed_connection_diagnostics,
             kiro_account_usage,
             permission,

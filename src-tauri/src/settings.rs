@@ -13,6 +13,9 @@ pub fn save(directory: &Path, raw: &str) -> Result<(), String> {
     let _guard = SAVE_LOCK.lock().map_err(|e| e.to_string())?;
     let providers: Vec<Provider> = serde_json::from_str(raw).map_err(|e| e.to_string())?;
     if providers.is_empty() { return Err("Configure at least one provider".into()); }
+    for provider in &providers {
+        crate::platform::configured_provider_path(provider)?;
+    }
     std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let pending = directory.join("providers.json.new");
     // Configuration may contain environment overrides; restrict file access on Unix.

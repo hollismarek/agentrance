@@ -12,6 +12,8 @@ export function parseProviders(raw: string): Provider[] {
         Object.entries(p.env).some(([k,v]) => !k || k.includes('=') || typeof v !== 'string')) {
       throw Error('Each provider needs an id, name, executable, argument list, environment object with string values, and project directory.');
     }
+    if (p.pathAdditions!==undefined&&(!Array.isArray(p.pathAdditions)||p.pathAdditions.some(path=>typeof path!=='string')))
+      throw Error('Additional PATH directories must be an array of paths.');
     if (!p.cwd.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(p.cwd) && !p.cwd.startsWith('\\\\')) throw Error('Project directories must be absolute paths.');
     if (ids.has(p.id)) throw Error(`Duplicate provider id: ${p.id}`);
     ids.add(p.id);

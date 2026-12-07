@@ -1,9 +1,58 @@
 import React,{useEffect,useRef,useState} from 'react';
+import {invoke} from '@tauri-apps/api/core';
 import type {Provider} from '../types';
 import type {ThemePreference} from '../theme';
 import {toProviderForm,providersFromForms,uniqueProvider,providerIsConfigured,providerPreset,type ProviderForm} from '../providerForms';
 import {providerIconOptions} from '../providerIcons';
 import {ProviderMark} from './ProviderMark';
+function InheritedEnvironment() {
+  const [names,setNames]=useState<string[]>([]);
+  const [name,setName]=useState('');
+  const [value,setValue]=useState<string|null>(null);
+  const [error,setError]=useState('');
+  const [requested,setRequested]=useState(false);
+  const [revealed,setRevealed]=useState(false);
+
+  useEffect(()=>{
+    if(!requested)return;
+    let active=true;
+    void invoke<string[]>('inherited_environment_names').then(result=>{
+      if(active){setNames(result);setName(result.find(key=>key.toUpperCase()==='PATH')??result[0]??'')}
+    }).catch(()=>{if(active)setError('Could not read inherited environment variables.')});
+    return()=>{active=false};
+  },[requested]);
+
+  useEffect(()=>{
+    if(!revealed)return;
+    let active=true;
+    void invoke<string|null>('inherited_environment_value',{name}).then(result=>{
+      if(active){
+        setValue(result);
+        if(result===null)setError('This environment variable is unavailable.');
+      }
+    }).catch(()=>{if(active)setError('Could not read this environment variable.')});
+    return()=>{active=false};
+  },[name,revealed]);
+
+  return <details className="environment-editor" onToggle={event=>{
+    if(event.currentTarget.open)setRequested(true);
+    else{setRevealed(false);setValue(null)}
+  }}>
+    <summary>Inherited environment</summary>
+    <p className="muted">These variables come from the desktop app’s launch environment. Values can contain credentials.</p>
+    {names.length>0&&<>
+      <div className="settings-row">
+        <label className="settings-field">Variable<select value={name} onChange={event=>{
+          setName(event.target.value);setRevealed(false);setValue(null);setError('');
+        }}>{names.map(key=><option key={key}>{key}</option>)}</select></label>
+        <button type="button" onClick={()=>{setRevealed(!revealed);setValue(null);setError('')}}>{revealed?'Hide value':'Show value'}</button>
+      </div>
+      {revealed&&value!==null&&<label className="settings-field">Inherited value<textarea readOnly rows={3} value={value}/></label>}
+    </>}
+    {error&&<p role="status">{error}</p>}
+  </details>;
+}
+
 export function ProviderSettings({providers,onSave,onClose,theme='system',onTheme,detected=[],detecting=false,discoveryError='',onDiscover,editor,onEditor,timeoutMinutes=30,onTimeoutMinutes}: {
   providers:Provider[];onSave:(p:Provider[])=>Promise<void>;onClose:()=>void;
   timeoutMinutes?:number;onTimeoutMinutes?:(minutes:number)=>void;
@@ -40,7 +89,7 @@ export function ProviderSettings({providers,onSave,onClose,theme='system',onThem
   function keyboard(e:React.KeyboardEvent){
     if(e.key==='Escape'&&!saving){e.preventDefault();onClose()}
     if(e.key!=='Tab')return;
-    const elements=Array.from(dialog.current?.querySelectorAll<HTMLElement>('input:not(:disabled),select:not(:disabled),button:not(:disabled),summary')??[]).filter(el=>el.getClientRects().length>0);
+    const elements=Array.from(dialog.current?.querySelectorAll<HTMLElement>('input:not(:disabled),select:not(:disabled),textarea:not(:disabled),button:not(:disabled),summary')??[]).filter(el=>el.getClientRects().length>0);
     const first=elements[0],last=elements.at(-1);
     if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus()}
     else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus()}
@@ -71,6 +120,7 @@ export function ProviderSettings({providers,onSave,onClose,theme='system',onThem
     </section>
     <fieldset disabled={saving} className="provider-editor"><legend>Providers</legend>
       <p>Save the initial provider configuration before starting or comparing chats, so they can be continued after restarting. Choose an existing absolute project folder. Changes here apply when you save; existing conversations keep their original project. Removing a provider does not delete chats.</p>
+      <InheritedEnvironment/>
       <div className="shared-project"><label className="settings-field">Project folder for all providers<input value={sharedProject} placeholder="Absolute path to your project folder" onChange={e=>setSharedProject(e.target.value)}/></label><button type="button" disabled={!sharedProject.trim()} onClick={()=>setForms(all=>all.map(p=>({...p,cwd:sharedProject})))}>Use for all</button></div>
       {forms.map((p,index)=><section className="provider-card" key={p.id} aria-label={`Provider ${index+1}`}>
         <div className="provider-card-heading"><h4>{p.name||`Provider ${index+1}`}</h4><button type="button" disabled={forms.length===1} onClick={()=>setForms(all=>all.filter((_,i)=>i!==index))}>Remove provider</button></div>
@@ -84,7 +134,17 @@ export function ProviderSettings({providers,onSave,onClose,theme='system',onThem
           {p.args.map((arg,i)=><div className="settings-row" key={i}><input aria-label={`Argument ${i+1} for provider ${index+1}`} value={arg} onChange={e=>update(index,{args:p.args.map((value,j)=>i===j?e.target.value:value)})}/><button type="button" aria-label={`Remove argument ${i+1} for provider ${index+1}`} onClick={()=>update(index,{args:p.args.filter((_,j)=>j!==i)})}>Remove</button></div>)}
           <button type="button" onClick={()=>update(index,{args:[...p.args,'']})}>Add argument</button>
         </div>
-        <details className="environment-editor"><summary>Environment overrides ({p.env.length})</summary><p className="muted">Optional. Use existing CLI login; do not enter account credentials here.</p>
+        <details className="environment-editor"><summary>Provider environment</summary><p className="muted">Optional. Use existing CLI login; do not enter account credentials here.</p>
+          <h5>Additional PATH directories</h5>
+          <p className="muted">Enter one absolute directory per field. These are searched after the inherited PATH or after your PATH override if you set one.</p>
+          {p.pathAdditions.map((directory,i)=><div className="settings-row" key={i}>
+            <input aria-label={`Extra PATH directory ${i+1} for provider ${index+1}`} value={directory}
+              onChange={event=>update(index,{pathAdditions:p.pathAdditions.map((value,j)=>i===j?event.target.value:value)})}/>
+            <button type="button" aria-label={`Remove PATH directory ${i+1} for provider ${index+1}`}
+              onClick={()=>update(index,{pathAdditions:p.pathAdditions.filter((_,j)=>j!==i)})}>Remove</button>
+          </div>)}
+          <button type="button" onClick={()=>update(index,{pathAdditions:[...p.pathAdditions,'']})}>Add PATH directory</button>
+          <h5>Environment variables</h5>
           {p.env.map((row,i)=><div className="settings-row environment-row" key={i}><input aria-label={`Environment name ${i+1} for provider ${index+1}`} placeholder="Variable name" value={row.key} onChange={e=>update(index,{env:p.env.map((value,j)=>i===j?{...value,key:e.target.value}:value)})}/><input aria-label={`Environment value ${i+1} for provider ${index+1}`} placeholder="Value" value={row.value} onChange={e=>update(index,{env:p.env.map((value,j)=>i===j?{...value,value:e.target.value}:value)})}/><button type="button" aria-label={`Remove environment variable ${i+1} for provider ${index+1}`} onClick={()=>update(index,{env:p.env.filter((_,j)=>j!==i)})}>Remove</button></div>)}
           <button type="button" onClick={()=>update(index,{env:[...p.env,{key:'',value:''}]})}>Add environment variable</button>
         </details>

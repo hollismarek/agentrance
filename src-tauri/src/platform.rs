@@ -29,15 +29,57 @@ pub(crate) fn runnable(path: &Path) -> bool {
     }
 }
 
-pub(crate) fn provider_command(provider: &Provider, executable: &Path, resolved: bool) -> (std::process::Command, bool) {
-    let runtime_path = resolved.then(|| crate::discovery::provider_runtime_path(provider, executable)).flatten();
+pub(crate) fn provider_path_override(provider: &Provider) -> Option<&str> {
+    provider.env.iter().find(|(key, _)| {
+        if cfg!(windows) { key.eq_ignore_ascii_case("PATH") } else { key.as_str() == "PATH" }
+    }).map(|(_, value)| value.as_str())
+}
+
+pub(crate) fn configured_provider_path(provider: &Provider) -> Result<Option<std::ffi::OsString>, String> {
+    let override_path = provider_path_override(provider).map(std::ffi::OsString::from);
+    if provider.path_additions.is_empty() {
+        return Ok(override_path);
+    }
+    for directory in &provider.path_additions {
+        if !Path::new(directory).is_absolute() || directory.contains('\0') {
+            return Err(format!("{}: enter an absolute directory in Additional PATH directories.", provider.name));
+        }
+    }
+    let base = override_path.or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+    let inherited = (!base.is_empty()).then(|| std::env::split_paths(&base)).into_iter().flatten();
+    std::env::join_paths(inherited.chain(provider.path_additions.iter().map(PathBuf::from)))
+        .map(Some)
+        .map_err(|error| format!("{}: could not combine PATH directories: {error}", provider.name))
+}
+
+pub(crate) fn provider_command(
+    provider: &Provider,
+    executable: &Path,
+    resolved: bool,
+) -> Result<(std::process::Command, bool), String> {
+    let configured_path = configured_provider_path(provider)?;
+    let inherited = std::env::var_os("PATH");
+    let search_path = configured_path.as_deref().or(inherited.as_deref()).unwrap_or_default();
+    let runtime_path = resolved.then(|| crate::discovery::provider_runtime_path(provider, executable, search_path)).flatten();
     let mut command = std::process::Command::new(executable);
+    command.args(&provider.args).envs(&provider.env).current_dir(&provider.cwd);
     let node_fallback = runtime_path.is_some();
-    if let Some(path) = runtime_path {
+    if let Some(path) = runtime_path.or(configured_path) {
         command.env("PATH", path);
     }
-    command.args(&provider.args).envs(&provider.env).current_dir(&provider.cwd);
-    (command, node_fallback)
+    Ok((command, node_fallback))
+}
+
+#[tauri::command]
+pub(crate) fn inherited_environment_names() -> Vec<String> {
+    let mut names: Vec<_> = std::env::vars_os().filter_map(|(key, _)| key.into_string().ok()).collect();
+    names.sort_unstable();
+    names
+}
+
+#[tauri::command]
+pub(crate) fn inherited_environment_value(name: String) -> Option<String> {
+    std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
 }
 
 pub fn provider_executable(provider: &Provider) -> Result<PathBuf, String> {
@@ -50,17 +92,7 @@ pub fn provider_executable(provider: &Provider) -> Result<PathBuf, String> {
         if provider.executable.contains(['/', '\\']) {
             return Err("Provider executable must be an absolute path or a name on PATH. Update Settings.".into());
         }
-        let path = provider
-            .env
-            .iter()
-            .find(|(key, _)| {
-                if cfg!(windows) {
-                    key.eq_ignore_ascii_case("PATH")
-                } else {
-                    key.as_str() == "PATH"
-                }
-            })
-            .map(|(_, value)| std::ffi::OsString::from(value))
+        let path = configured_provider_path(provider)?
             .or_else(|| std::env::var_os("PATH"))
             .unwrap_or_default();
         let mut found = None;
@@ -109,6 +141,7 @@ mod tests {
             executable,
             args: vec![],
             env: Default::default(),
+            path_additions: Vec::new(),
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         }
     }
@@ -135,6 +168,26 @@ mod tests {
         assert!(provider_executable(&p)
             .unwrap_err()
             .contains("Cannot find provider"));
+    }
+    #[test]
+    fn additional_paths_are_used_for_executable_lookup_and_launch() {
+        let executable = std::env::current_exe().unwrap();
+        let directory = executable.parent().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let mut p = provider(executable.file_name().unwrap().to_string_lossy().into_owned());
+        p.env.insert("PATH".into(), base.path().to_string_lossy().into_owned());
+        p.path_additions.push(directory.to_string_lossy().into_owned());
+
+        assert_eq!(provider_executable(&p).unwrap(), executable);
+        let (command, fallback) = provider_command(&p, &executable, true).unwrap();
+        assert!(!fallback);
+        let path = command.get_envs()
+            .find_map(|(key, value)| (key == "PATH").then_some(value).flatten())
+            .unwrap();
+        assert_eq!(std::env::split_paths(path).collect::<Vec<_>>(), [base.path(), directory]);
+
+        p.path_additions.push("relative/bin".into());
+        assert!(provider_executable(&p).unwrap_err().contains("absolute directory"));
     }
     #[test]
     fn project_paths_support_spaces_unicode_and_reject_missing_roots() {

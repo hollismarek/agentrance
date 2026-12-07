@@ -67,19 +67,20 @@ fn native(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
 fn node(dirs: &[PathBuf], preferred: &Path) -> Option<PathBuf> {
     native(&[preferred.to_path_buf()], "node").or_else(|| native(dirs, "node"))
 }
-pub(crate) fn provider_runtime_path(provider: &Provider, executable: &Path) -> Option<std::ffi::OsString> {
+pub(crate) fn provider_runtime_path(
+    provider: &Provider,
+    executable: &Path,
+    search_path: &std::ffi::OsStr,
+) -> Option<std::ffi::OsString> {
     let name = executable.file_stem()?;
-    let uses_node = name.eq_ignore_ascii_case("node");
-    if !(uses_node || name.eq_ignore_ascii_case("kiro-cli"))
-        || provider.env.keys().any(|key| {
-            if cfg!(windows) { key.eq_ignore_ascii_case("PATH") } else { key == "PATH" }
-        })
+    let prefer_executable_dir = name.eq_ignore_ascii_case("node") || name.eq_ignore_ascii_case("agy");
+    if !(prefer_executable_dir || name.eq_ignore_ascii_case("kiro-cli"))
+        || crate::platform::provider_path_override(provider).is_some()
     {
         return None;
     }
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
     let mut candidates = Vec::new();
-    if uses_node {
+    if prefer_executable_dir {
         if let Some(dir) = executable.parent() {
             push(&mut candidates, dir.to_path_buf());
         }
@@ -87,7 +88,7 @@ pub(crate) fn provider_runtime_path(provider: &Provider, executable: &Path) -> O
     if let Some(home) = std::env::home_dir() {
         candidates.extend(search_dirs(&home));
     }
-    with_node_runtime(&inherited, &candidates)
+    with_node_runtime(search_path, &candidates)
 }
 
 fn with_node_runtime(inherited: &std::ffi::OsStr, candidates: &[PathBuf]) -> Option<std::ffi::OsString> {
@@ -127,6 +128,7 @@ fn candidate(id: &str, name: &str, executable: PathBuf, args: Vec<String>) -> Op
         executable: executable.into_os_string().into_string().ok()?,
         args,
         env: Default::default(),
+        path_additions: Vec::new(),
         cwd: String::new(),
     })
 }

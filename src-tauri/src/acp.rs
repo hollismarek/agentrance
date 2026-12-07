@@ -126,6 +126,7 @@ fn mcp_status(params: &Value) -> Option<Value> {
 
 pub struct Client {
     pub(crate) launch_diagnostics: Value,
+    pub(crate) launch_environment: Value,
     connection_id: String,
     kiro_compact: AtomicBool,
     kiro_account_usage: AtomicBool,
@@ -293,8 +294,9 @@ impl Client {
     }
     pub(crate) async fn start_transport(p: &Provider, emit: EventSink) -> Result<Arc<Self>, String> {
         let executable=platform::provider_executable(p)?;
-        let (command, node_fallback) = platform::provider_command(p, &executable, true);
-        let launch_diagnostics = crate::connection_diagnostics::launch(&command, node_fallback);
+        let (command, node_fallback) = platform::provider_command(p, &executable, true)?;
+        let launch_diagnostics = crate::connection_diagnostics::launch(&command, node_fallback, !p.path_additions.is_empty());
+        let launch_environment = crate::connection_diagnostics::launch_environment(&command);
         let mut command = Command::from(command);
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW; stdio remains piped.
@@ -342,6 +344,7 @@ impl Client {
         let mcp_snapshots = Arc::new(Mutex::new(HashMap::new()));
         let client = Arc::new(Self {
             launch_diagnostics,
+            launch_environment,
             mcp_status: mcp_snapshots.clone(),
             commands: commands.clone(),
             connection_id: connection_id.clone(),
@@ -977,6 +980,7 @@ for line in sys.stdin:
         let provider = Provider {
             id: "mock".into(), name: "Mock".into(), executable: test_python(),
             args: vec!["-u".into(), "-c".into(), script.into()], env: HashMap::new(),
+            path_additions: Vec::new(),
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         };
         let client = Client::start_transport(&provider, Arc::new(|_, _| {})).await.unwrap();
@@ -1014,6 +1018,7 @@ for line in sys.stdin:
         let provider = Provider {
             id: "test".into(), name: "Test".into(), executable: test_python(),
             args: vec!["-u".into(), "-c".into(), script.into()], env: HashMap::new(),
+            path_additions: Vec::new(),
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         };
         let captured = Arc::new(Mutex::new(Vec::new()));
@@ -1090,6 +1095,7 @@ sys.stdin.read()
         let provider = Provider {
             id: "mock".into(), name: "Mock".into(), executable: test_python(),
             args: vec!["-u".into(), "-c".into(), script.into()], env: HashMap::new(),
+            path_additions: Vec::new(),
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         };
         let client = Client::start_transport(&provider, Arc::new(|_, _| {})).await.unwrap();
@@ -1163,7 +1169,7 @@ sys.stdin.read()
         let provider = Provider {
             id: "mock".into(), name: "Mock".into(), executable: test_python(),
             args: vec!["-u".into(), "-c".into(), script.into()],
-            env: HashMap::new(), cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            env: HashMap::new(), path_additions: Vec::new(), cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         };
         let client = Client::start_transport(&provider, Arc::new(|_, _| {})).await.unwrap();
         *client.remote.lock().await = "remote".into();
@@ -1207,7 +1213,7 @@ for line in sys.stdin:
         let provider = Provider {
             id: "mock".into(), name: "Mock".into(), executable: test_python(),
             args: vec!["-u".into(), "-c".into(), script.into()],
-            env: HashMap::new(), cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            env: HashMap::new(), path_additions: Vec::new(), cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         };
         let captured = Arc::new(Mutex::new(Vec::new()));
         let sink = captured.clone();
@@ -1240,7 +1246,7 @@ time.sleep(15)
         let provider = Provider {
             id: "mock".into(), name: "Mock".into(), executable: test_python(),
             args: vec!["-u".into(), "-c".into(), script.into()],
-            env: HashMap::new(), cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            env: HashMap::new(), path_additions: Vec::new(), cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         };
         let client = Client::start_transport(&provider, Arc::new(|_, _| {})).await.unwrap();
         let (_turn, dispatch) = client.begin_prompt(true).await.unwrap();
@@ -1259,7 +1265,7 @@ time.sleep(15)
 
     #[tokio::test]
     async fn startup_exit_reports_stderr_without_tool_output() {
-        let p=Provider{id:"broken".into(),name:"Broken".into(),executable:test_python(),args:vec!["-u".into(),"-c".into(),"import sys; sys.stdin.readline(); sys.stderr.write('Login required: run provider login'); sys.exit(2)".into()],env:HashMap::new(),cwd:std::env::temp_dir().to_string_lossy().into_owned()};
+        let p=Provider{id:"broken".into(),name:"Broken".into(),executable:test_python(),args:vec!["-u".into(),"-c".into(),"import sys; sys.stdin.readline(); sys.stderr.write('Login required: run provider login'); sys.exit(2)".into()],env:HashMap::new(),path_additions: Vec::new(), cwd:std::env::temp_dir().to_string_lossy().into_owned()};
         let events=Arc::new(Mutex::new(Vec::new()));let captured=events.clone();
         let c=Client::start_transport(&p,Arc::new(move |kind,_|captured.lock().unwrap().push(kind.to_owned()))).await.unwrap();
         let error=c.request_with_timeout("initialize",json!({}),Duration::from_secs(3)).await.unwrap_err();
@@ -1291,6 +1297,7 @@ sys.stdin.readline()
         let provider = Provider {
             id: "approval".into(), name: "Approval".into(), executable: test_python(),
             args: vec!["-u".into(), "-c".into(), script.into()], env: HashMap::new(),
+            path_additions: Vec::new(),
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         };
         let requested = Arc::new(tokio::sync::Notify::new());
@@ -1332,6 +1339,7 @@ time.sleep(10)
         let provider = Provider {
             id: "cancel".into(), name: "Cancel".into(), executable: test_python(),
             args: vec!["-u".into(), "-c".into(), script.into()], env: HashMap::new(),
+            path_additions: Vec::new(),
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         };
         let requested = Arc::new(tokio::sync::Notify::new());
@@ -1372,6 +1380,7 @@ sys.stdin.read()
         let provider = Provider {
             id: "mock".into(), name: "Mock".into(), executable: test_python(),
             args: vec!["-u".into(), "-c".into(), script.into()], env: HashMap::new(),
+            path_additions: Vec::new(),
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         };
         let client = Client::start_transport(&provider, Arc::new(|_, _| {})).await.unwrap();
@@ -1388,7 +1397,7 @@ sys.stdin.read()
 
     #[tokio::test]
     async fn timeout_disconnects_and_rejects_late_turns() {
-        let p=Provider{id:"timeout".into(),name:"Timeout".into(),executable:test_python(),args:vec!["-u".into(),"-c".into(),"import sys,time; sys.stdin.readline(); time.sleep(.15); print('{\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"late\"}}}}'); time.sleep(1)".into()],env:HashMap::new(),cwd:std::env::temp_dir().to_string_lossy().into_owned()};
+        let p=Provider{id:"timeout".into(),name:"Timeout".into(),executable:test_python(),args:vec!["-u".into(),"-c".into(),"import sys,time; sys.stdin.readline(); time.sleep(.15); print('{\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"late\"}}}}'); time.sleep(1)".into()],env:HashMap::new(),path_additions: Vec::new(), cwd:std::env::temp_dir().to_string_lossy().into_owned()};
         let events=Arc::new(Mutex::new(Vec::new()));let captured=events.clone();
         let c=Client::start_transport(&p,Arc::new(move |kind,data|captured.lock().unwrap().push((kind.to_owned(),data)))).await.unwrap();
         assert!(c.request_with_timeout("session/prompt",json!({}),Duration::from_millis(30)).await.unwrap_err().contains("timed out"));
@@ -1445,7 +1454,7 @@ for line in sys.stdin:
         let provider = Provider {
             id: "mock".into(), name: "Mock".into(), executable: test_python(),
             args: vec!["-u".into(), "-c".into(), script.into(), cwd.clone()],
-            env: HashMap::new(), cwd: cwd.clone(),
+            env: HashMap::new(), path_additions: Vec::new(), cwd: cwd.clone(),
         };
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = events.clone();
@@ -1496,7 +1505,7 @@ for line in sys.stdin:
             for (remote,method) in [("saved-a","session/load"),("saved-b","session/resume")] {
                 let cwd=std::env::temp_dir().to_string_lossy().into_owned();
                 let p=Provider{id:remote.into(),name:"Fake ACP".into(),executable:test_python(),
-                    args:vec!["-u".into(),"-c".into(),script.into(),remote.into(),method.into(),cwd.clone()],env:HashMap::new(),cwd:cwd.clone()};
+                    args:vec!["-u".into(),"-c".into(),script.into(),remote.into(),method.into(),cwd.clone()],env:HashMap::new(),path_additions: Vec::new(), cwd:cwd.clone()};
                 let events=Arc::new(Mutex::new(Vec::<(String,Value)>::new()));
                 let sink=events.clone();
                 let client=Client::start_transport(&p,Arc::new(move |kind,data|sink.lock().unwrap().push((kind.into(),data)))).await.unwrap();
@@ -1547,6 +1556,7 @@ for line in sys.stdin:
                     executable: test_python(),
                     args: vec!["-u".into(), "-c".into(), script.into(), outcome.into()],
                     env: HashMap::new(),
+                    path_additions: Vec::new(),
                     cwd: std::env::temp_dir().to_string_lossy().into_owned(),
                 };
                 let events = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
@@ -1602,7 +1612,7 @@ for line in sys.stdin:
 "#;
             for kind in ["modes","config"]{
                 let events=Arc::new(Mutex::new(Vec::<(String,Value)>::new()));let sink=events.clone();
-                let p=Provider{id:"mock".into(),name:"Mock".into(),executable:test_python(),args:vec!["-u".into(),"-c".into(),script.into(),kind.into()],env:HashMap::new(),cwd:std::env::temp_dir().to_string_lossy().into_owned()};
+                let p=Provider{id:"mock".into(),name:"Mock".into(),executable:test_python(),args:vec!["-u".into(),"-c".into(),script.into(),kind.into()],env:HashMap::new(),path_additions: Vec::new(), cwd:std::env::temp_dir().to_string_lossy().into_owned()};
                 let c=Client::start_transport(&p,Arc::new(move|kind,data|sink.lock().unwrap().push((kind.into(),data)))).await.unwrap();
                 let setup=c.request("session/new",json!({})).await.unwrap();
                 *c.remote.lock().await="remote-agent".into();assert!(setup.is_object());
@@ -1651,7 +1661,7 @@ for line in sys.stdin:
  else:raise AssertionError(method)
  send({'jsonrpc':'2.0','id':m['id'],'result':result})
 "#;
-            let p=Provider{id:"mock".into(),name:"Mock".into(),executable:test_python(),args:vec!["-u".into(),"-c".into(),script.into()],env:HashMap::new(),cwd:std::env::temp_dir().to_string_lossy().into_owned()};
+            let p=Provider{id:"mock".into(),name:"Mock".into(),executable:test_python(),args:vec!["-u".into(),"-c".into(),script.into()],env:HashMap::new(),path_additions: Vec::new(), cwd:std::env::temp_dir().to_string_lossy().into_owned()};
             let db = Connection::open_in_memory().unwrap();
             storage::initialize(&db).unwrap();
             db.execute("INSERT INTO sessions(id,provider,cwd) VALUES('local','Mock','/tmp')", []).unwrap();

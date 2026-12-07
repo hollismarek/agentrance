@@ -1,7 +1,7 @@
 import type {Provider} from './types';
 import {parseProviders} from './providers';
-export type ProviderForm=Omit<Provider,'env'>&{env:{key:string;value:string}[]};
-export const toProviderForm=(p:Provider):ProviderForm=>({...p,args:[...p.args],env:Object.entries(p.env).map(([key,value])=>({key,value}))});
+export type ProviderForm=Omit<Provider,'env'|'pathAdditions'>&{pathAdditions:string[];env:{key:string;value:string}[]};
+export const toProviderForm=(p:Provider):ProviderForm=>({...p,args:[...p.args],pathAdditions:[...(p.pathAdditions??[])],env:Object.entries(p.env).map(([key,value])=>({key,value}))});
 export function providersFromForms(forms:ProviderForm[]):Provider[]{
   const values=forms.map((form,index)=>{
     if(!form.name.trim())throw Error(`Provider ${index+1}: enter a display name.`);
@@ -14,7 +14,8 @@ export function providersFromForms(forms:ProviderForm[]):Provider[]{
       if(keys.has(row.key))throw Error(`Provider ${index+1}: duplicate environment variable ${row.key}.`);
       keys.add(row.key);env[row.key]=row.value;
     }
-    return {...form,env};
+    const {pathAdditions,...provider}=form;
+    return {...provider,env,...(pathAdditions.length?{pathAdditions}:{})};
   });
   return parseProviders(JSON.stringify(values));
 }

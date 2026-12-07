@@ -18,6 +18,11 @@ pub async fn sign_in_to_kiro(provider: Provider) -> Result<(), String> {
     let mut command = {
         let mut command = login_command(&executable)?;
         command.envs(&provider.env);
+        if !provider.path_additions.is_empty() {
+            if let Some(path) = platform::configured_provider_path(&provider)? {
+                command.env("PATH", path);
+            }
+        }
         command
     };
     let mut child = command
@@ -87,6 +92,13 @@ fn macos_login_command(
         }
         writeln!(file, "export {}", shell_quote(&format!("{key}={value}")))
             .map_err(|error| error.to_string())?;
+    }
+    if !provider.path_additions.is_empty() {
+        if let Some(path) = platform::configured_provider_path(provider)? {
+            let path = path.to_str().ok_or("The provider PATH is not valid Unicode.")?;
+            writeln!(file, "export {}", shell_quote(&format!("PATH={path}")))
+                .map_err(|error| error.to_string())?;
+        }
     }
     writeln!(file, "exec {} login", shell_quote(executable)).map_err(|error| error.to_string())?;
     file.flush().map_err(|error| error.to_string())?;

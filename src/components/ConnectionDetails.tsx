@@ -1,4 +1,4 @@
-import React from 'react';
+import React,{useEffect,useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {ConnectionDiagnosticsCopy} from './ConnectionDiagnosticsCopy';
 import {connectionDetails} from '../connectionDetails';
@@ -6,9 +6,54 @@ import {agentSelection,modelSelection} from '../agents';
 import type {Session} from '../types';
 import {SelectionDetails} from './SelectionDetails';
 
+type LaunchEnvironment={
+ originalPath:string|null;
+ effectivePath:string|null;
+ addedPathDirectories:string[];
+ changes:{name:string;value:string;kind:'added'|'modified'}[];
+};
+
+function ConnectionEnvironment({id,connectionId}:{id:string;connectionId:string|null}){
+ const [environment,setEnvironment]=useState<LaunchEnvironment|null>();
+ useEffect(()=>{
+  if(!connectionId)return;
+  let active=true;
+  void invoke<LaunchEnvironment|null>('connection_environment',{id,connectionId}).then(result=>{
+   if(active)setEnvironment(result);
+  }).catch(()=>{if(active)setEnvironment(null)});
+  return()=>{active=false};
+ },[id,connectionId]);
+ const pathValue=(path:string|null)=>path===null?'Unset':path===''?'Empty':<code>{path}</code>;
+ return <>
+  <h4>Launch environment</h4>
+  {!connectionId||environment===null?<p>Launch environment is available for live connections.</p>:
+   environment===undefined?<p role="status">Loading launch environment…</p>:<>
+    <dl className="connection-fields">
+     <dt>Original PATH</dt><dd>{pathValue(environment.originalPath)}</dd>
+     {environment.effectivePath!==environment.originalPath&&<>
+      <dt>Effective PATH</dt><dd>{pathValue(environment.effectivePath)}</dd>
+     </>}
+     {environment.addedPathDirectories.length>0&&<>
+      <dt>Added PATH directories</dt>
+      <dd><ul className="connection-path-directories">{environment.addedPathDirectories.map((path,index)=><li key={index}><code>{path}</code></li>)}</ul></dd>
+     </>}
+    </dl>
+    {environment.changes.length>0?<dl className="connection-fields">
+     {environment.changes.map(({name,value,kind})=><React.Fragment key={name}>
+      <dt>{name}</dt>
+      <dd><details><summary>{kind==='added'?'Added':'Modified'} · Show value</summary>
+       {value===''?<small>Empty</small>:<pre>{value}</pre>}
+      </details></dd>
+     </React.Fragment>)}
+    </dl>:<p>No other environment changes.</p>}
+   </>}
+ </>;
+}
+
 export function ConnectionDetails({session}:{session:Session}){
  const report=connectionDetails(session.items);
  const live=session.live&&!session.resuming;
+ const connectionId=live?report.connectionId??null:null;
  const state=report.available?'Not advertised':'Unavailable';
  const rows=[
   ['Resume without replay',report.resume,'Used by Continue when advertised'],
@@ -22,7 +67,7 @@ export function ConnectionDetails({session}:{session:Session}){
  ] as const;
  async function diagnostics(){
   const snapshot=await invoke<{app:unknown;launch?:unknown;mcp?:unknown}>('connection_diagnostics',{
-   id:session.id,connectionId:live?report.connectionId:null,
+   id:session.id,connectionId,
   });
   return JSON.stringify({
    app:snapshot.app,
@@ -38,12 +83,14 @@ export function ConnectionDetails({session}:{session:Session}){
   },null,2);
  }
  return <section className="connection-inspector">
-  <ConnectionDiagnosticsCopy key={`${session.id}:${live?report.connectionId??'':'saved'}`} text={diagnostics}/>
+  <ConnectionDiagnosticsCopy key={`${session.id}:${connectionId??'saved'}`} text={diagnostics}/>
   <p>{report.available?(session.live&&!session.resuming?'Current ACP connection':'Last recorded ACP connection'):'No ACP handshake was saved for this conversation.'}</p>
   <dl className="connection-fields">
    <dt>Provider</dt><dd>{report.providerName??session.provider}{report.providerVersion&&` · ${report.providerVersion}`}</dd>
    <dt>ACP version</dt><dd>{report.protocolVersion??'Unavailable'}</dd>
   </dl>
+  <ConnectionEnvironment key={`${session.id}:${connectionId??'saved'}`}
+   id={session.id} connectionId={connectionId}/>
   <h4>Provider capabilities</h4>
   <dl className="connection-fields">
    {rows.map(([label,advertised,client])=><React.Fragment key={label}>
