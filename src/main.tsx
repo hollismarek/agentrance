@@ -219,7 +219,7 @@ function App() {
       });
     }}/></Suspense>}
     {reference&&<Suspense fallback={null}><ReferencedFileDialog {...reference} onClose={()=>setReference(null)}/></Suspense>}
-    {gitDiff&&<Suspense fallback={null}><GitDiffDialog initialProject={focusedProject||defaultProject(providers)} projects={projects} onClose={()=>setGitDiff(false)}/></Suspense>}
+    {gitDiff&&<Suspense fallback={null}><GitDiffDialog baselineScope={JSON.stringify([channel,active.id])} initialProject={focusedProject||defaultProject(providers)} projects={projects} onClose={()=>setGitDiff(false)}/></Suspense>}
     {help&&<HelpDialog initialTopic={help.topic} initialSessionId={help.sessionId} sessions={activeSessions} onClose={()=>setHelp(null)}/>}
     {providerSessions&&<ProviderSessionsDialog providers={providers} selected={selected} workspaceProject={workspaceProject} projects={projects} onClose={()=>setProviderSessions(false)}
       onOpen={async(provider,id,title)=>{const cwd=await desk.openProviderSession(provider,id,title,openInWorkspace);recovery.rememberProject(cwd)}}/>}

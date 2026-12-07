@@ -541,7 +541,13 @@ html,body,#root{overflow:clip}
 .project-browser .git-diff-controls{gap:6px}
 .project-browser .git-diff-controls>button:not(.file-icon-button){min-height:30px;padding:4px 8px;font-size:12px}
 .project-browser .git-diff-heading>.file-icon-button{margin-left:auto}
-.git-diff-commit,.git-diff-file h3{overflow-wrap:anywhere}
+.git-diff-content .git-diff-controls{gap:6px}
+.git-diff-content .git-diff-controls :is(select,input,button){box-sizing:border-box;min-height:32px}
+.git-diff-content .git-diff-controls select,.git-diff-content .git-diff-controls input{padding:3px 7px}
+.git-diff-content .git-diff-controls>button:not(.file-icon-button){padding:3px 9px}
+.git-diff-controls[aria-label="Review baseline"] select{max-width:min(55vw,440px);text-overflow:ellipsis}
+.git-diff-commit,.git-diff-file h3,.git-diff-untracked li{overflow-wrap:anywhere}
+.git-diff-untracked ul{max-height:140px;overflow:auto}
 .git-diff-grid{display:grid;grid-template-columns:minmax(130px,1fr) minmax(0,3fr);gap:12px;margin-top:12px;min-height:0;max-height:62vh}
 .git-diff-files,.git-diff-file{min-height:0;overflow:auto;border:1px solid var(--border);border-radius:6px}
 .git-diff-files button{display:block;width:100%;padding:6px;text-align:left;overflow-wrap:anywhere;border:0;border-radius:0}

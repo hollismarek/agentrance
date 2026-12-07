@@ -1,6 +1,9 @@
 use crate::project_brief::{Git, GIT_TIMEOUT};
 use serde::{Deserialize, Serialize};
-use std::path::{Component, Path};
+use std::{
+    path::{Component, Path},
+    time::Duration,
+};
 
 const FILE_LIST_LIMIT: usize = 64 * 1024;
 const PATCH_LIMIT: usize = 256 * 1024;
@@ -11,6 +14,7 @@ pub enum Source {
     Staged,
     Unstaged,
     Commit,
+    Baseline,
 }
 
 #[derive(Serialize)]
@@ -23,7 +27,110 @@ struct ChangedFile {
 pub struct DiffFiles {
     cwd: String,
     commit: Option<String>,
+    repository: String,
+    untracked: Vec<String>,
+    #[serde(rename = "untrackedError", skip_serializing_if = "Option::is_none")]
+    untracked_error: Option<String>,
     files: Vec<ChangedFile>,
+}
+
+#[derive(Serialize)]
+pub struct ReviewBaseline {
+    repository: String,
+    commit: String,
+    subject: String,
+}
+
+async fn repository_root(git: &Git) -> Result<String, String> {
+    let root = git
+        .read(&["rev-parse", "--show-toplevel"], 64 * 1024)
+        .await?;
+    crate::platform::project_directory(Path::new(root.strip_suffix('\n').unwrap_or(&root)))
+}
+
+#[tauri::command]
+pub async fn resolve_git_review_baseline(
+    path: String,
+    revision: String,
+) -> Result<ReviewBaseline, String> {
+    tokio::time::timeout(GIT_TIMEOUT, async {
+        let git = Git::open(&path).await?;
+        let repository = repository_root(&git).await?;
+        let commit = resolve_commit(&git, Some(&revision)).await?;
+        let subject = git
+            .read(
+                &[
+                    "show",
+                    "-s",
+                    "--no-show-signature",
+                    "--format=%s",
+                    &commit,
+                    "--",
+                ],
+                64 * 1024,
+            )
+            .await?;
+        Ok(ReviewBaseline {
+            repository,
+            commit,
+            subject: subject.trim_end().chars().take(240).collect(),
+        })
+    })
+    .await
+    .map_err(|_| "Git took too long to resolve the review baseline")?
+}
+
+#[derive(Serialize)]
+pub struct RecentCommit {
+    commit: String,
+    date: String,
+    subject: String,
+}
+
+#[tauri::command]
+pub async fn git_recent_review_commits(path: String) -> Result<Vec<RecentCommit>, String> {
+    tokio::time::timeout(GIT_TIMEOUT, async {
+        let git = Git::new(&path)?;
+        let raw = git
+            .read(
+                &[
+                    "log",
+                    "-z",
+                    "--max-count=20",
+                    "--no-show-signature",
+                    "--format=%H%x00%as%x00%s",
+                    "HEAD",
+                    "--",
+                ],
+                64 * 1024,
+            )
+            .await?;
+        let mut fields = raw.split_terminator('\0');
+        let mut commits = Vec::new();
+        while let Some(commit) = fields.next() {
+            let date = fields
+                .next()
+                .ok_or("Git returned an incomplete commit list.")?;
+            let subject = fields
+                .next()
+                .ok_or("Git returned an incomplete commit list.")?;
+            if !is_commit_hash(commit) {
+                return Err("Git returned an invalid commit ID.".into());
+            }
+            commits.push(RecentCommit {
+                commit: commit.into(),
+                date: date.into(),
+                subject: subject.chars().take(120).collect(),
+            });
+        }
+        Ok(commits)
+    })
+    .await
+    .map_err(|_| "Git took too long to list recent commits.")?
+}
+
+fn is_commit_hash(hash: &str) -> bool {
+    matches!(hash.len(), 40 | 64) && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 async fn resolve_commit(git: &Git, revision: Option<&str>) -> Result<String, String> {
@@ -39,10 +146,7 @@ async fn resolve_commit(git: &Git, revision: Option<&str>) -> Result<String, Str
         .run(&["rev-parse", "--verify", "--end-of-options", &object], 128)
         .await?;
     let hash = hash.trim();
-    if code != 0
-        || !matches!(hash.len(), 40 | 64)
-        || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
+    if code != 0 || !is_commit_hash(hash) {
         return Err("Git could not resolve that commit or ref in the selected project.".into());
     }
     Ok(hash.into())
@@ -57,7 +161,7 @@ async fn diff(
 ) -> Result<String, String> {
     let mut args = match source {
         Source::Staged => vec!["diff", "--cached"],
-        Source::Unstaged => vec!["diff"],
+        Source::Unstaged | Source::Baseline => vec!["diff"],
         Source::Commit => vec!["show", "--format=", "--diff-merges=first-parent"],
     };
     // Literal paths and separate arguments keep file names and refs out of Git
@@ -88,10 +192,24 @@ pub async fn git_diff_files(
     source: Source,
     revision: Option<String>,
 ) -> Result<DiffFiles, String> {
-    tokio::time::timeout(GIT_TIMEOUT, async {
+    let (git, mut report) = tokio::time::timeout(GIT_TIMEOUT, async {
         let git = Git::open(&path).await?;
+        let repository = repository_root(&git).await?;
+        let git = if matches!(source, Source::Baseline) && git.cwd != repository {
+            Git::open(&repository).await?
+        } else {
+            git
+        };
         let commit = match source {
             Source::Commit => Some(resolve_commit(&git, revision.as_deref()).await?),
+            Source::Baseline => {
+                let hash = revision
+                    .as_deref()
+                    .filter(|hash| is_commit_hash(hash))
+                    .ok_or("Pin a review baseline before loading this diff.")?;
+                Some(resolve_commit(&git, Some(hash)).await?)
+            }
+
             _ => None,
         };
         let raw = diff(&git, source, commit.as_deref(), None, FILE_LIST_LIMIT).await?;
@@ -109,14 +227,48 @@ pub async fn git_diff_files(
                 path: path.into(),
             });
         }
-        Ok(DiffFiles {
-            cwd: git.cwd,
+        let report = DiffFiles {
+            cwd: git.cwd.clone(),
             commit,
+            repository,
+            untracked: Vec::new(),
+            untracked_error: None,
             files,
-        })
+        };
+        Ok::<_, String>((git, report))
     })
     .await
-    .map_err(|_| "Git took too long to list changed files")?
+    .map_err(|_| "Git took too long to list changed files")??;
+
+    if matches!(source, Source::Baseline) {
+        let listing = tokio::time::timeout(
+            Duration::from_secs(2),
+            git.read(
+                &[
+                    "ls-files",
+                    "--others",
+                    "--exclude-standard",
+                    "-z",
+                    "--",
+                    ".",
+                ],
+                FILE_LIST_LIMIT,
+            ),
+        )
+        .await;
+        match listing {
+            Ok(Ok(raw)) => {
+                report.untracked = raw.split_terminator('\0').map(str::to_owned).collect()
+            }
+            Ok(Err(error)) => {
+                report.untracked_error = Some(format!("Could not list untracked files. {error}"))
+            }
+            Err(_) => {
+                report.untracked_error = Some("Git took too long to list untracked files.".into())
+            }
+        }
+    }
+    Ok(report)
 }
 
 #[tauri::command]
@@ -138,13 +290,11 @@ pub async fn git_diff_file(
     tokio::time::timeout(GIT_TIMEOUT, async {
         let git = Git::open(&path).await?;
         let commit = match source {
-            Source::Commit => {
+            Source::Commit | Source::Baseline => {
                 let hash = commit
                     .as_deref()
                     .ok_or("Load a commit before opening a file")?;
-                if !matches!(hash.len(), 40 | 64)
-                    || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                {
+                if !is_commit_hash(hash) {
                     return Err("Load a commit before opening a file".into());
                 }
                 Some(hash)
@@ -213,6 +363,70 @@ mod tests {
         git(&["add", "."]);
         fs::write(&target, "unstaged\n").unwrap();
         fs::write(folder.join("untracked.txt"), "ignored in diff").unwrap();
+
+        let recent = git_recent_review_commits(path.clone()).await.unwrap();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].subject, "Second");
+        assert_eq!(recent[1].subject, "Initial");
+        assert_eq!(Some(&recent[1].commit), pinned.commit.as_ref());
+        let baseline = resolve_git_review_baseline(path.clone(), "HEAD~1".into())
+            .await
+            .unwrap();
+        assert_eq!(baseline.subject, "Initial");
+        assert_eq!(Some(&baseline.commit), pinned.commit.as_ref());
+        fs::write(repo.path().join("outside.txt"), "repository-wide change\n").unwrap();
+        fs::write(folder.join("staged-new.txt"), "staged addition\n").unwrap();
+        git(&["add", "project/staged-new.txt"]);
+        let changes = git_diff_files(
+            path.clone(),
+            Source::Baseline,
+            Some(baseline.commit.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(changes.cwd, baseline.repository);
+        assert_eq!(changes.untracked, ["project/untracked.txt"]);
+        for expected in [
+            "outside.txt",
+            "project/staged-new.txt",
+            "project/a [literal].txt",
+        ] {
+            assert!(
+                changes.files.iter().any(|entry| entry.path == expected),
+                "{expected}"
+            );
+        }
+        assert_eq!(changes.untracked_error, None);
+        for index in 0..640 {
+            fs::write(
+                folder.join(format!("untracked-{index}-{}.txt", "x".repeat(100))),
+                "",
+            )
+            .unwrap();
+        }
+        let limited = git_diff_files(
+            path.clone(),
+            Source::Baseline,
+            Some(baseline.commit.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(limited.files.len(), changes.files.len());
+        assert!(limited.untracked.is_empty());
+        assert!(limited.untracked_error.unwrap().contains("size limit"));
+        let net = git_diff_file(
+            changes.cwd,
+            Source::Baseline,
+            changes.commit,
+            format!("project/{file}"),
+        )
+        .await
+        .unwrap();
+        assert!(net.contains("-first"));
+        assert!(net.contains("+unstaged"));
+        assert!(!net.contains("+second"));
+        assert!(!net.contains("+staged"));
+        git(&["reset", "HEAD", "--", "project/staged-new.txt"]);
 
         let patch = git_diff_file(path.clone(), Source::Commit, pinned.commit, file.into())
             .await

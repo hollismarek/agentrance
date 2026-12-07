@@ -5,7 +5,7 @@ import {createRequire} from 'node:module';
 import React,{act} from 'react';
 import {JSDOM} from 'jsdom';
 
-const dom=new JSDOM('<div id="root"></div>');
+const dom=new JSDOM('<div id="root"></div>',{url:'https://agentrance.test'});
 const keys=['window','document','IS_REACT_ACT_ENVIRONMENT','ResizeObserver','__projectTest'];
 const old=keys.map(key=>Object.getOwnPropertyDescriptor(globalThis,key));
 Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true,ResizeObserver:class{observe(){}disconnect(){}}});
@@ -447,6 +447,11 @@ test('Git diff switches sources and keeps file navigation pinned to the resolved
    initialProject:'/project',projects:[],onClose(){},
   })));
   assert.deepEqual(calls[0],['git_diff_files',{path:'/project',source:'unstaged'}]);
+  for(const label of ['Refresh diff','Close Git diff']){
+   const button=document.querySelector(`button[aria-label="${label}"]`);
+   assert.equal(button.title,label);
+   assert.ok(button.querySelector('svg[aria-hidden="true"]'));
+  }
   assert.equal(document.querySelector('[data-kind="added"]').textContent,'+one.txt  \n');
   await act(async()=>document.querySelector('.patch-open-line').click());
   assert.deepEqual(calls.at(-1),['read_project_file',{project:'/project',file:'one.txt'}]);
@@ -495,6 +500,79 @@ test('Git diff switches sources and keeps file navigation pinned to the resolved
   await switchSource('unstaged');
   assert.equal(document.querySelector('.patch-open-line'),null);
  }finally{await act(async()=>root.unmount())}
+});
+
+test('a review baseline survives reopening and refresh keeps the exact commit and selected file',async()=>{
+ const root=createRoot(document.getElementById('root'));
+ const commit='a'.repeat(40),head='b'.repeat(40),requests=[],pins=[];
+ const baseline={repository:'/repo',commit,subject:'Start review'};
+ let untrackedError;
+ globalThis.__projectTest.invoke=async(command,args)=>{
+  if(command==='resolve_git_review_baseline'){
+   assert.equal(args.path,'/repo/subfolder');
+   pins.push(args.revision);
+   return baseline;
+  }
+  if(command==='git_recent_review_commits'){
+   assert.deepEqual(args,{path:'/repo'});
+   return [{commit:head,subject:'Current work',date:'2026-12-07'},{commit,subject:'Start review',date:'2026-12-06'}];
+  }
+  if(command==='git_diff_files'){
+   requests.push(args);
+   return {cwd:'/repo',repository:'/repo',commit:args.source==='baseline'?commit:null,
+    files:[{status:'M',path:'one.txt'},{status:'M',path:'two.txt'}],untracked:untrackedError?[]:['new.txt'],untrackedError};
+  }
+  if(command==='working_file_available')return true;
+  assert.equal(command,'git_diff_file');
+  return '+change';
+ };
+ const render=scope=>act(async()=>root.render(scope?React.createElement(module.exports.GitDiffDialog,{
+  initialProject:'/repo/subfolder',projects:[],onClose(){},baselineScope:scope,key:scope,
+ }):null));
+ const click=button=>act(async()=>button.click());
+ const selectBaseline=async()=>{
+  const select=document.querySelector('.git-diff-controls select');
+  assert.equal(select.querySelector('[value=baseline]').disabled,false);
+  await act(async()=>{select.value='baseline';select.dispatchEvent(new window.Event('change',{bubbles:true}))});
+ };
+ try{
+  await render('review-test');
+  const form=document.querySelector('[aria-label="Review baseline"]');
+  const picker=form.querySelector('select');
+  const choose=value=>act(async()=>{picker.value=value;picker.dispatchEvent(new window.Event('change',{bubbles:true}))});
+  assert.equal(picker.value,'');
+  assert.match(picker.querySelector('[value=HEAD]').textContent,/Current commit/);
+  assert.match(picker.querySelector(`[value="${commit}"]`).textContent,/Start review · aaaaaaaa · 2026-12-06/);
+  await choose(commit);
+  assert.deepEqual(pins,[commit]);
+  assert.equal(picker.value,commit);
+  assert.equal(form.querySelector('button[type=submit]'),null);
+  assert.deepEqual(requests.at(-1),{path:'/repo/subfolder',source:'baseline',revision:commit});
+  await choose('custom');
+  assert.equal(picker.value,commit);
+  await type(form.querySelector('input'),'HEAD~2');
+  await click(form.querySelector('button[type=submit]'));
+  assert.deepEqual(pins,[commit,'HEAD~2']);
+  assert.equal(picker.value,commit);
+  assert.match(document.querySelector('.git-diff-commit').textContent,/Start review/);
+  assert.match(document.querySelector('.git-diff-untracked').textContent,/new.txt/);
+  await click(document.querySelector('.git-diff-files [title="two.txt"]'));
+  untrackedError='Could not list untracked files. Git output exceeds the size limit.';
+  await click(document.querySelector('.git-diff-content form button[type=submit]'));
+  assert.match(document.querySelector('[role="status"]').textContent,/untracked files.*size limit/);
+  assert.match(document.querySelector('.git-patch').textContent,/change/);
+  assert.equal(requests.at(-1).revision,commit);
+  assert.equal(document.querySelector('.git-diff-files [aria-current]').title,'two.txt');
+  await render(null);
+  await render('another-workspace');
+  assert.equal(document.querySelector('option[value=baseline]').disabled,true);
+  await render('review-test');
+  assert.equal(document.querySelector('[aria-label="Review baseline"] select').value,commit);
+  await selectBaseline();
+  assert.equal(requests.at(-1).revision,commit);
+  await click([...document.querySelectorAll('button')].find(button=>button.textContent==='Clear baseline'));
+  assert.equal(document.querySelector('option[value=baseline]').disabled,true);
+ }finally{window.localStorage.clear();await act(async()=>root.unmount())}
 });
 
 test('source highlighting preserves lines, indentation and markup-like text',()=>{

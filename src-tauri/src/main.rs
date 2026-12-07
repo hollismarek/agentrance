@@ -657,6 +657,8 @@ fn main() {
             validate_project,
             project_brief::collect_project_brief,
             git_diff::git_diff_files,
+            git_diff::resolve_git_review_baseline,
+            git_diff::git_recent_review_commits,
             git_diff::git_diff_file,
             project_file::read_project_file,
             project_editor::open_project_in_editor,
