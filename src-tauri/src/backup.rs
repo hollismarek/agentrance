@@ -290,6 +290,8 @@ mod tests {
         crate::storage::initialize(&db).unwrap();
         db.execute_batch("PRAGMA wal_autocheckpoint=0; INSERT INTO sessions(id,provider,cwd) VALUES('one','Test','/original');").unwrap();
         crate::storage::append(&db, "one", "user", &json!("original"), 1).unwrap();
+        let note = crate::storage::Bookmarks::from([("1".into(), "Review this decision".into())]);
+        crate::storage::load_bookmarks(&db, "one", note.clone()).unwrap();
         let workspace = include_str!("../../tests/fixtures/backup-workspaces.json");
         crate::workspace::save(root, workspace).unwrap();
 
@@ -312,6 +314,7 @@ mod tests {
         assert_ne!(restored, root);
         assert!(restore(root, root, &archive).is_err());
         let snapshot = Connection::open(restored.join(HISTORY)).unwrap();
+        assert_eq!(crate::storage::load_bookmarks(&snapshot, "one", Default::default()).unwrap(), note);
         assert_eq!(
             crate::storage::messages(&snapshot, "one")
                 .unwrap()

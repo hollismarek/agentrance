@@ -586,6 +586,27 @@ async fn delete_session(app: tauri::AppHandle, id: String) -> Result<(), String>
     Ok(())
 }
 #[tauri::command]
+fn load_conversation_bookmarks(app: tauri::AppHandle, id: String, legacy: storage::Bookmarks) -> Result<storage::Bookmarks, String> {
+    let db = app.state::<AppState>();
+    let db = db.db.lock().map_err(|e| e.to_string())?;
+    storage::load_bookmarks(&db, &id, legacy)
+}
+
+#[tauri::command]
+fn migrate_conversation_bookmarks(app: tauri::AppHandle, legacy: std::collections::BTreeMap<String, storage::Bookmarks>) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut db = state.db.lock().map_err(|e| e.to_string())?;
+    storage::migrate_bookmarks(&mut db, legacy)
+}
+
+#[tauri::command]
+fn save_conversation_bookmarks(app: tauri::AppHandle, id: String, bookmarks: storage::Bookmarks) -> Result<(), String> {
+    let db = app.state::<AppState>();
+    let db = db.db.lock().map_err(|e| e.to_string())?;
+    storage::save_bookmarks(&db, &id, &bookmarks)
+}
+
+#[tauri::command]
 fn messages(app: tauri::AppHandle, id: String) -> Result<Value, String> {
     let state = app.state::<AppState>();
     let db = state.db.lock().map_err(|e| e.to_string())?;
@@ -594,6 +615,11 @@ fn messages(app: tauri::AppHandle, id: String) -> Result<Value, String> {
 fn main() {
     let mut context = tauri::generate_context!();
     channel::configure(context.config_mut(), cfg!(debug_assertions));
+    // Let WebView2 deliver HTML drag events to the pane tab bars.
+    #[cfg(windows)]
+    for window in &mut context.config_mut().app.windows {
+        window.drag_drop_enabled = false;
+    }
     #[cfg(debug_assertions)]
     context.set_default_window_icon(Some(tauri::include_image!("icons/dev/icon.png")));
     // GTK3's Wayland backend derives xdg_toplevel.app_id from the program
@@ -704,6 +730,9 @@ fn main() {
             close_session,
             delete_session,
             rename_session,
+            load_conversation_bookmarks,
+            save_conversation_bookmarks,
+            migrate_conversation_bookmarks,
             set_session_tab_color
         ])
         .build(context)

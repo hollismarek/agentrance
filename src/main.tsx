@@ -16,6 +16,7 @@ import {sessionApprovals} from './approvalState';
 import {useWorkspaceRecovery} from './useWorkspaceRecovery';
 import {AppMenu} from './components/AppMenu';
 import {ProviderSessionsDialog} from './components/ProviderSessionsDialog';
+import {migrateBookmarksForBackup} from './conversationBookmarks';
 import {BackupDialog,type BackupProfileStatus} from './components/BackupDialog';
 import {ProviderError} from './components/ProviderError';
 import {WorkspaceOverview} from './components/WorkspaceOverview';
@@ -207,7 +208,7 @@ function App() {
         recovery.rememberProject(cwd);
         closeNewSession();
       }}/>}
-    {comparison&&<CompareDialog providers={providers} sessions={activeSessions} projects={projects}
+    {comparison&&<CompareDialog presetScope={channel} providers={providers} sessions={activeSessions} projects={projects}
       initialProject={defaultProject(providers)} onClose={()=>setComparison(false)}
       onCompare={(text,attachments,cwd,selected)=>{setComparison(false);withSavedProviders(ready,needsSetup,()=>setSettings(true),()=>{recovery.rememberProject(cwd);void desk.compare(providersAtProject(selected,cwd),text,attachments,ids=>openInWorkspace(ids,cwd))})}}
       onExisting={(text,attachments,ids)=>{setComparison(false);void desk.compareExisting(ids,text,attachments)}}/>}
@@ -223,7 +224,7 @@ function App() {
     {help&&<HelpDialog initialTopic={help.topic} initialSessionId={help.sessionId} sessions={activeSessions} onClose={()=>setHelp(null)}/>}
     {providerSessions&&<ProviderSessionsDialog providers={providers} selected={selected} workspaceProject={workspaceProject} projects={projects} onClose={()=>setProviderSessions(false)}
       onOpen={async(provider,id,title)=>{const cwd=await desk.openProviderSession(provider,id,title,openInWorkspace);recovery.rememberProject(cwd)}}/>}
-    {backup&&<BackupDialog onClose={()=>setBackup(false)} flushWorkspace={recovery.flushWorkspace} profile={backupProfile}
+    {backup&&<BackupDialog onClose={()=>setBackup(false)} flushWorkspace={async()=>{await recovery.flushWorkspace();await migrateBookmarksForBackup()}} profile={backupProfile}
       onStaged={()=>setBackupProfile(profile=>({pending:true,hasPrevious:profile?.hasPrevious??false}))}/>}
     {settings && ready && <ProviderSettings timeoutMinutes={timeoutMinutes} onTimeoutMinutes={chooseTimeout} editor={editor.editor} onEditor={editor.choose} providers={providers} detected={detected} detecting={detecting} discoveryError={discoveryError} onDiscover={discover} theme={theme.preference} onTheme={theme.choose} onSave={async providers=>{await save(providers);setSettings(false)}} onClose={() => setSettings(false)}/>}
   </div><CloseRecoveryDialog returnFocus={recovery.closeFocus} saving={recovery.closing} error={recovery.closeError} onRetry={()=>void recovery.retryClose()} onKeepWorking={recovery.keepWorking} onQuit={()=>void recovery.quitWithoutSaving()}/></EditorPreference.Provider>;

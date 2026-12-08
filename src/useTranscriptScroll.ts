@@ -3,6 +3,7 @@ export type TranscriptPosition={top:number;follow:boolean};
 export type TranscriptPositions=Map<string,TranscriptPosition>;
 
 export function useTranscriptScroll(id:string,positions:TranscriptPositions){
+ const lastBookmark=useRef<{key:string;top:number}|undefined>(undefined);
  const body=useRef<HTMLDivElement>(null),content=useRef<HTMLDivElement>(null);
  function restore(fresh=false){
   const element=body.current;if(!element)return;
@@ -30,7 +31,10 @@ export function useTranscriptScroll(id:string,positions:TranscriptPositions){
  }
  function onScroll(){
   const element=body.current;
-  if(element)positions.set(id,{top:element.scrollTop,follow:atLatest()});
+  if(!element)return;
+  const atBookmark=lastBookmark.current?.top===element.scrollTop;
+  if(!atBookmark)lastBookmark.current=undefined;
+  positions.set(id,{top:element.scrollTop,follow:!atBookmark&&atLatest()});
  }
  function jumpToQuestion(direction:'previous'|'next'){
   const element=body.current;
@@ -48,11 +52,32 @@ export function useTranscriptScroll(id:string,positions:TranscriptPositions){
   element.scrollTop=target;
   onScroll();
  }
+ function jumpToBookmark(direction:'previous'|'next'){
+  const element=body.current;
+  if(!element||!content.current)return;
+  const bookmarks=Array.from(content.current.querySelectorAll<HTMLElement>('[data-transcript-bookmark]'));
+  if(!bookmarks.length)return;
+  const current=element.scrollTop;
+  const viewportTop=element.getBoundingClientRect().top+element.clientTop;
+  const offsets=bookmarks.map(turn=>current+turn.getBoundingClientRect().top-viewportTop);
+  const previous=lastBookmark.current;
+  const anchor=previous&&Math.abs(previous.top-current)<=2
+   ?bookmarks.findIndex(turn=>turn.dataset.transcriptBookmark===previous.key):-1;
+  const step=direction==='next'?1:-1;
+  const nearby=direction==='next'?offsets.findIndex(top=>top>current+2):
+   offsets.reduce((last,top,index)=>top<current-2?index:last,-1);
+  const index=anchor>=0?(anchor+step+bookmarks.length)%bookmarks.length:
+   nearby>=0?nearby:direction==='next'?0:bookmarks.length-1;
+  element.scrollTop=offsets[index];
+  positions.set(id,{top:element.scrollTop,follow:false});
+  lastBookmark.current={key:bookmarks[index].dataset.transcriptBookmark!,top:element.scrollTop};
+ }
  function jumpToLatest(){
   const element=body.current;
   if(!element)return;
+  lastBookmark.current=undefined;
   element.scrollTop=element.scrollHeight;
   onScroll();
  }
- return {body,content,onScroll,atLatest,jumpToQuestion,jumpToLatest};
+ return {body,content,onScroll,atLatest,jumpToQuestion,jumpToBookmark,jumpToLatest};
 }

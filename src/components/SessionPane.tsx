@@ -1,3 +1,4 @@
+import {invoke} from '@tauri-apps/api/core';
 import React,{useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {FindBar,useFind} from './FindBar';
 import {KiroSignIn,needsKiroSignIn} from './KiroSignIn';
@@ -10,6 +11,8 @@ import {sessionApprovals} from '../approvalState';
 import {ActivityPanel} from '../ActivityPanel';
 import {conversationTurns,questionAndAnswer,type RetryPrompt} from '../conversation';
 import {CopyButton} from './CopyButton';
+import {bookmarkKeyPrefix,readBookmarks} from '../conversationBookmarks';
+import {BookmarkIcon,TurnBookmark} from './TurnBookmark';
 import {AnswerMarkdown} from './AnswerMarkdown';
 import type {ProjectFileLocation} from './ProjectFileView';
 import {CompactionEntry} from './CompactionEntry';
@@ -34,6 +37,35 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
   const {selection,model}=useMemo(()=>({selection:agentSelection(s.items),model:modelSelection(s.items)}),[s.items]);
   const activeAgent=agentName(selection),activeModel=agentName(model);
   const turns=useMemo(()=>conversationTurns(s.items,s.busy),[s.items,s.busy]);
+  const bookmarkStorageKey=bookmarkKeyPrefix+s.id;
+  const [bookmarks,setBookmarks]=useState<Map<string,string>>(new Map());
+  const [bookmarkError,setBookmarkError]=useState('');
+  const [bookmarksReady,setBookmarksReady]=useState(false);
+  const savingBookmarks=useRef(false);
+  useEffect(()=>{
+    let active=true;
+    const legacy=readBookmarks(bookmarkStorageKey);
+    setBookmarksReady(false);setBookmarkError('');
+    void invoke<Record<string,string>>('load_conversation_bookmarks',{id:s.id,legacy:Object.fromEntries(legacy)}).then(saved=>{
+      if(legacy.size)try{window.localStorage.removeItem(bookmarkStorageKey)}catch{/* Saved in conversation history. */}
+      if(active){setBookmarks(new Map(Object.entries(saved??{})));setBookmarksReady(true)}
+    }).catch(()=>{if(active){setBookmarks(legacy);setBookmarkError('Bookmarks could not be loaded. Reopen the conversation to retry.')}});
+    return()=>{active=false};
+  },[s.id,bookmarkStorageKey]);
+  const hasBookmarks=turns.some(turn=>bookmarks.has(turn.key));
+  async function changeBookmark(key:string,note:string|undefined){
+    if(!bookmarksReady||savingBookmarks.current)return;
+    const next=new Map(bookmarks);
+    if(note===undefined)next.delete(key);
+    else next.set(key,note);
+    savingBookmarks.current=true;
+    setBookmarkError('');
+    try{
+      await invoke('save_conversation_bookmarks',{id:s.id,bookmarks:Object.fromEntries(next)});
+      setBookmarks(next);
+    }catch{setBookmarkError('Bookmark changes could not be saved.')}
+    finally{savingBookmarks.current=false}
+  }
   const currentAuthError=useMemo(()=>{
     for(let index=s.items.length-1;index>=0;index--){
       const event=s.items[index];
@@ -84,6 +116,14 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
         <button type="button" aria-label="Previous question" title="Previous question" onClick={()=>scroll.jumpToQuestion('previous')}>↑</button>
         <button type="button" aria-label="Next question" title="Next question" onClick={()=>scroll.jumpToQuestion('next')}>↓</button>
       </div>}
+      {hasBookmarks&&<div className="question-nav bookmark-nav" role="group" aria-label="Cycle through bookmarks">
+        {(['previous','next'] as const).map(direction=>{
+          const label=direction==='previous'?'Previous bookmark':'Next bookmark';
+          return <button key={direction} type="button" aria-label={label} title={label} onClick={()=>scroll.jumpToBookmark(direction)}>
+            <BookmarkIcon direction={direction}/>
+          </button>;
+        })}
+      </div>}
       <button ref={findButton} className="session-find" type="button" aria-label="Find in conversation" title="Find in conversation" aria-expanded={finding} onClick={()=>setFinding(value=>!value)}>
         <svg aria-hidden="true" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m12.5 12.5 5 5"/></svg>
       </button>
@@ -106,9 +146,12 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
         </div>
       </details>
     </div>
+    {bookmarkError&&<p className="error">{bookmarkError}</p>}
     {finding&&<FindBar label="Find in conversation" find={find} inputRef={findInput} onClose={()=>{setFinding(false);findButton.current?.focus()}}/>}
     <div className="messages" ref={scroll.body} onScroll={()=>{scroll.onScroll();markLatestSeen()}}><div ref={scroll.content}>{turns.map((turn,index)=>{
+      const bookmark=bookmarksReady&&<TurnBookmark note={bookmarks.get(turn.key)} onChange={note=>void changeBookmark(turn.key,note)}/>;
       const answerHeading=<div className="message-heading"><label>{s.provider}</label><div className="message-actions">
+        {turn.question===null&&bookmark}
         <CopyButton text={turn.answer} label="Copy answer" disabled={!turn.complete}/>
         {turn.question!==null&&<CopyButton text={questionAndAnswer(turn,s.provider)} label="Copy Q&A" disabled={!turn.complete}/>}
       </div></div>;
@@ -122,8 +165,9 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
           <CompactionEntry entry={entry}/>
         </React.Fragment>;
       });
-      return <section className="chat-turn" key={turn.key} data-find-active={finding&&find.active===index||undefined} ref={finding&&find.active===index?foundTurn:undefined}>
-        {turn.question!==null&&<div className="message user" data-transcript-question><div className="message-heading"><label>You</label><CopyButton text={turn.question} label="Copy question"/></div><div>{turn.question}</div></div>}
+      return <section className="chat-turn" key={turn.key} data-transcript-bookmark={bookmarks.has(turn.key)?turn.key:undefined} data-find-active={finding&&find.active===index||undefined} ref={finding&&find.active===index?foundTurn:undefined}>
+        {turn.question!==null&&<div className="message user" data-transcript-question><div className="message-heading"><label>You</label><div className="message-actions">{bookmark}<CopyButton text={turn.question} label="Copy question"/></div></div><div>{turn.question}</div></div>}
+        {turn.question===null&&!turn.answer&&<div className="message-actions">{bookmark}</div>}
         {ordered}
         {turn.answer.length>offset&&<div className="message delta">{offset===0&&answerHeading}<AnswerMarkdown text={turn.answer.slice(offset)} project={s.cwd} onOpenFile={onOpenFile}/></div>}
         {turn.stopReason==='cancelled'&&<p className="muted">Stopped</p>}

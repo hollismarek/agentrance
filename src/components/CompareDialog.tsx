@@ -3,12 +3,13 @@ import type {Attachment} from '../attachments';
 import type {Provider,Session} from '../types';
 import {chatTitle} from '../history';
 import {comparisonUnavailable} from '../compareTargets';
+import {readComparePresets,type CompareMode as Mode,type ComparePreset} from '../comparePresets';
+import {resumeProvider} from '../providers';
 import {Composer} from './Composer';
 import {absoluteProject} from '../projects';
 import {ProjectField} from './ProjectField';
 import {invoke} from '@tauri-apps/api/core';
 type ProjectBrief={cwd:string;baseline:string|null;status:string;diff:{staged:string;unstaged:string}|null};
-type Mode='all'|'selected'|'existing';
 type Props={
   providers:Provider[];
   sessions?:Session[];
@@ -17,8 +18,9 @@ type Props={
   onExisting?:(text:string,attachments:Attachment[],ids:string[])=>void;
   initialProject?:string;
   projects?:string[];
+  presetScope?:string;
 };
-export function CompareDialog({providers,sessions=[],onClose,onCompare,onExisting,initialProject='',projects=[]}:Props){
+export function CompareDialog({providers,sessions=[],onClose,onCompare,onExisting,initialProject='',projects=[],presetScope='default'}:Props){
   const [mode,setMode]=useState<Mode>('existing');
   const [providerIds,setProviderIds]=useState<string[]>([]);
   const [sessionIds,setSessionIds]=useState<string[]>([]);
@@ -31,6 +33,12 @@ export function CompareDialog({providers,sessions=[],onClose,onCompare,onExistin
   const [includeDiff,setIncludeDiff]=useState(false);
   const [task,setTask]=useState('');
   const [snapshot,setSnapshot]=useState<{mode:Mode;project:string;includeDiff:boolean;brief:ProjectBrief}>();
+  const presetKey='agentrance.comparePresets.'+presetScope;
+  const [presets,setPresets]=useState<ComparePreset[]>(()=>{try{return readComparePresets(presetKey)}catch{return []}});
+  const [activePreset,setActivePreset]=useState('');
+  const [presetName,setPresetName]=useState('');
+  const [savingPreset,setSavingPreset]=useState(false);
+  const [presetError,setPresetError]=useState('');
   const submitting=useRef(false);
   const existing=mode==='existing';
   const freshProviders=mode==='all'?providers:providers.filter(provider=>providerIds.includes(provider.id));
@@ -64,6 +72,47 @@ export function CompareDialog({providers,sessions=[],onClose,onCompare,onExistin
       evidence,
   ].filter(Boolean).join('\n\n'):text;
   const canSend=hasTargets&&!loadingFiles&&(!includeBrief||!!brief)&&(!!text.trim()||attachments.length>0);
+  const providerFor=(session:Session)=>resumeProvider(providers,session);
+  const loadedPreset=presets.find(preset=>preset.name===activePreset);
+  const currentProviders=existing?recipients.map(providerFor).filter(provider=>!!provider):freshProviders;
+  const unmatched=loadedPreset&&loadedPreset.mode===mode&&mode!=='all'
+    ?loadedPreset.providers.filter(provider=>!currentProviders.some(current=>current.id===provider.id)):[];
+
+  function applyPreset(name:string){
+    setActivePreset(name);setPresetError('');
+    const preset=presets.find(preset=>preset.name===name);
+    if(!preset)return;
+    setMode(preset.mode);setText(preset.text);setIncludeBrief(preset.includeBrief);
+    setIncludeDiff(preset.includeDiff);setTask(preset.task);setSnapshot(undefined);setError('');
+    setProviderIds(preset.providers.map(provider=>provider.id));
+    setSessionIds(preset.mode==='existing'?preset.providers.flatMap(provider=>{
+      const matches=eligible.filter(session=>providerFor(session)?.id===provider.id);
+      const local=matches.filter(session=>session.cwd===initialProject);
+      const candidates=local.length?local:matches;
+      return candidates.length===1?[candidates[0].id]:[];
+    }):[]);
+  }
+  function persistPresets(next:ComparePreset[]){
+    try{
+      window.localStorage.setItem(presetKey,JSON.stringify(next));
+      setPresets(next);setPresetError('');
+      return true;
+    }catch{
+      setPresetError('Agentrance could not save the Compare presets.');
+      return false;
+    }
+  }
+  function savePreset(){
+    const name=presetName.trim();
+    if(!name||!text.trim())return;
+    if(presets.some(preset=>preset.name.toLowerCase()===name.toLowerCase())){
+      setPresetError('A preset already uses that name. Choose another name.');return;
+    }
+    const preferred=[...new Map(currentProviders.map(provider=>[provider.id,{id:provider.id,name:provider.name}])).values()];
+    if(persistPresets([...presets,{name,mode,text,providers:preferred,includeBrief,includeDiff,task}])){
+      setActivePreset(name);setSavingPreset(false);setPresetName('');
+    }
+  }
   async function collectBrief(){
     if(!briefProject||submitting.current)return;
     submitting.current=true;setChecking(true);setError('');setSnapshot(undefined);
@@ -109,6 +158,23 @@ export function CompareDialog({providers,sessions=[],onClose,onCompare,onExistin
     }
   }}><h2 id="compare-title">Compare</h2>
     <fieldset disabled={checking}>
+      <div className="compare-preset">
+        <label className="compare-preset-picker">Preset <select value={activePreset} onChange={e=>applyPreset(e.target.value)}>
+          <option value="">Choose a preset</option>
+          {presets.map(preset=><option key={preset.name} value={preset.name}>{preset.name}</option>)}
+        </select></label>
+        <button type="button" disabled={!text.trim()} onClick={()=>{setSavingPreset(value=>!value);setPresetError('')}}>Save as preset</button>
+        {loadedPreset&&<button type="button" onClick={()=>{
+          if(persistPresets(presets.filter(preset=>preset.name!==activePreset)))setActivePreset('');
+        }}>Delete preset</button>}
+        {savingPreset&&<>
+          <label>Preset name <input value={presetName} maxLength={80} onChange={e=>setPresetName(e.target.value)}
+            onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();savePreset()}}}/></label>
+          <button type="button" disabled={!presetName.trim()||!text.trim()} onClick={savePreset}>Save preset</button>
+        </>}
+      </div>
+      {presetError&&<p role="alert" className="error">{presetError}</p>}
+      {!!unmatched.length&&<p role="status">Preset providers without a selected recipient: {unmatched.map(provider=>provider.name).join(', ')}. Review the recipients below.</p>}
       <label className="compare-mode">Recipients
         <select value={mode} onChange={e=>{setMode(e.target.value as Mode);setSnapshot(undefined);setError('')}}>
           <option value="existing">Existing sessions</option>
@@ -155,6 +221,12 @@ export function CompareDialog({providers,sessions=[],onClose,onCompare,onExistin
         </>}
       </div>
     </fieldset>
+    {loadedPreset&&<section className="compare-preset-preview" aria-label="Comparison preview">
+      <p>Recipients: {existing?recipients.map(session=>chatTitle(session)+' · '+session.provider).join(', ')||'None selected'
+        :freshProviders.map(provider=>provider.name).join(', ')||'None selected'}</p>
+      {!includeBrief&&<label>Message preview (sent to every recipient)<textarea className="compare-brief-preview" readOnly rows={3} value={prompt}/></label>}
+      {attachments.length>0&&<p>Attachments: {attachments.map(file=>file.name).join(', ')}</p>}
+    </section>}
     <p className="muted">Sessions in the same project share a working tree, so changes by one can affect the others.</p>
     <p className="muted">Attached images and files are sent to every provider. Each provider must support the selected file types.</p>
     {error&&<p role="alert" className="error">{error}</p>}

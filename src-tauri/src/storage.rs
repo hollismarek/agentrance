@@ -1,5 +1,6 @@
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 pub fn initialize(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch("PRAGMA journal_mode=WAL;
@@ -18,7 +19,7 @@ pub fn initialize(db: &Connection) -> rusqlite::Result<()> {
         .prepare("PRAGMA table_info(sessions)")?
         .query_map([], |r| r.get::<_, String>(1))?
         .collect::<Result<Vec<_>, _>>()?;
-    for column in ["remote_id", "provider_id", "title", "agent_preferences", "tab_color"] {
+    for column in ["remote_id", "provider_id", "title", "agent_preferences", "tab_color", "bookmarks"] {
         if !columns.iter().any(|c| c == column) {
             db.execute(
                 &format!("ALTER TABLE sessions ADD COLUMN {column} TEXT"),
@@ -229,6 +230,49 @@ pub fn set_tab_color(db: &Connection, id: &str, color: Option<&str>) -> Result<(
     }
     Ok(())
 }
+pub type Bookmarks = BTreeMap<String, String>;
+
+pub fn load_bookmarks(db: &Connection, id: &str, legacy: Bookmarks) -> Result<Bookmarks, String> {
+    let raw: Option<String> = db.query_row("SELECT bookmarks FROM sessions WHERE id=?1", [id], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if let Some(raw) = raw {
+        return serde_json::from_str(&raw).map_err(|e| e.to_string());
+    }
+    if !legacy.is_empty() {
+        save_bookmarks(db, id, &legacy)?;
+    }
+    Ok(legacy)
+}
+
+pub fn migrate_bookmarks(db: &mut Connection, legacy: BTreeMap<String, Bookmarks>) -> Result<(), String> {
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+    for (id, bookmarks) in legacy {
+        if bookmarks.is_empty() {
+            continue;
+        }
+        let needs_migration: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND bookmarks IS NULL)", [&id], |r| r.get(0)
+        ).map_err(|e| e.to_string())?;
+        if needs_migration {
+            save_bookmarks(&tx, &id, &bookmarks)?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+pub fn save_bookmarks(db: &Connection, id: &str, bookmarks: &Bookmarks) -> Result<(), String> {
+    if bookmarks.len() > 10_000 || bookmarks.iter().any(|(turn, note)| {
+        turn.is_empty() || turn.len() > 64 || note.chars().count() > 300
+    }) {
+        return Err("The conversation bookmarks exceed the supported limits.".into());
+    }
+    let raw = serde_json::to_string(bookmarks).map_err(|e| e.to_string())?;
+    let updated = db.execute("UPDATE sessions SET bookmarks=?1 WHERE id=?2", params![raw,id])
+        .map_err(|e| e.to_string())?;
+    if updated == 0 { return Err("Conversation no longer exists".into()); }
+    Ok(())
+}
+
 pub fn delete(db: &mut Connection, id: &str) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
     tx.execute("DELETE FROM events WHERE session=?1", [id])?;

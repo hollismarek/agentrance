@@ -153,6 +153,45 @@ async function chooseCompareRecipients(value){
  await act(async()=>{select.value=value;select.dispatchEvent(new dom.window.Event('change',{bubbles:true}))});
 }
 
+test('bookmark notes are optional and stay available on the bookmark after reopening',async()=>{
+ let saved;
+ window.localStorage.setItem('agentrance.conversationBookmarks.bookmark-note-test',JSON.stringify({'3':'Legacy note'}));
+ globalThis.__projectTest.invoke=async(command,args)=>{
+  if(command==='load_conversation_bookmarks')return saved??=args.legacy;
+  assert.equal(command,'save_conversation_bookmarks');
+  saved=args.bookmarks;
+ };
+ const root=createRoot(document.getElementById('root'));
+ const fixture=React.createElement(module.exports.SessionPane,{
+  session:{id:'bookmark-note-test',provider:'Test',cwd:'/project',live:false,busy:false,items:[{kind:'user',seq:3,data:'A question'}]},
+  onHelp(){},onModel(){},onAgent(){},onPermission:async()=>{},onCancel(){},onResume(){},resumeAvailable:false,
+ });
+ const click=element=>act(async()=>element.click());
+ try{
+  await act(async()=>root.render(fixture));
+  assert.equal(window.localStorage.getItem('agentrance.conversationBookmarks.bookmark-note-test'),null);
+  assert.equal(saved['3'],'Legacy note');
+  await click(document.querySelector('[aria-label="Edit note"]'));
+  await type(document.querySelector('.bookmark-note-editor input'),'Review this decision');
+  await click(document.querySelector('.bookmark-note-editor button[type=submit]'));
+  await act(async()=>root.render(null));
+  await act(async()=>root.render(fixture));
+  const bookmark=document.querySelector('[aria-label="Remove bookmark"]');
+  assert.equal(document.getElementById(bookmark.getAttribute('aria-describedby')).textContent,'Review this decision');
+  const edit=document.querySelector('[aria-label="Edit note"]');
+  assert.ok(edit.classList.contains('bookmark-note-present'));
+  await click(edit);
+  await type(document.querySelector('.bookmark-note-editor input'),'Discard this edit');
+  await click(document.querySelector('[aria-label="Cancel note editing"]'));
+  assert.equal(document.getElementById(bookmark.getAttribute('aria-describedby')).textContent,'Review this decision');
+  await click(edit);
+  await click(document.querySelector('[aria-label="Delete note"]'));
+  assert.equal(bookmark.getAttribute('aria-pressed'),'true');
+  assert.equal(bookmark.hasAttribute('aria-describedby'),false);
+  assert.ok(document.querySelector('[aria-label="Add note"]'));
+ }finally{window.localStorage.removeItem('agentrance.conversationBookmarks.bookmark-note-test');await act(async()=>root.unmount())}
+});
+
 test('a missing project keeps Compare open with its prompt and attachments for correction',async()=>{
  const root=createRoot(document.getElementById('root'));const sent=[];
  globalThis.__projectTest.invoke=async()=>{throw Error('Project folder no longer exists')};
@@ -190,6 +229,56 @@ test('Compare sends one explicitly chosen project with the prompt for every prov
   assert.deepEqual(sent,[['Review this repository',[],'/shared project',[provider,{...provider,id:'two',cwd:'/different'}]]]);
   assert.match(document.body.textContent,/Every provider will use this same project folder/);
  }finally{await act(async()=>root.unmount())}
+});
+
+test('Compare presets reopen with the prompt and brief settings and match fresh session IDs',async()=>{
+ const root=createRoot(document.getElementById('root'));
+ const second={...provider,id:'second',name:'Second reviewer'};
+ const session=(id,p)=>({id,providerId:p.id,provider:p.name,title:id,cwd:'/project',live:true,busy:false});
+ const sent=[];
+ const render=sessions=>act(async()=>root.render(sessions?React.createElement(module.exports.CompareDialog,{
+  providers:[provider,second],sessions,initialProject:'/project',presetScope:'test-presets',
+  onClose(){},onCompare(){},onExisting:(...args)=>sent.push(args),
+ }):null));
+ const click=button=>act(async()=>button.click());
+ const named=text=>[...document.querySelectorAll('button')].find(button=>button.textContent===text);
+ globalThis.__projectTest.invoke=async(command,args)=>{
+  assert.equal(command,'collect_project_brief');
+  assert.deepEqual(args,{path:'/project',includeDiff:true});
+  return {cwd:'/project',baseline:'abc',status:' M item',diff:{staged:'',unstaged:'+change'}};
+ };
+ try{
+  await render([session('old-one',provider),session('old-two',second)]);
+  await click(document.querySelector('.compare-targets input'));
+  await type(document.querySelector('[aria-label="Comparison prompt"]'),'Review the changes.');
+  await click(document.querySelector('.compare-brief input'));
+  await type(document.querySelector('.compare-brief textarea'),'Report findings only.');
+  await click(document.querySelectorAll('.compare-brief input')[1]);
+  await click(named('Save as preset'));
+  await type(document.querySelector('.compare-preset input'),'Review changes');
+  await click(named('Save preset'));
+  await render(null);
+  await render([session('new-one',provider),session('new-two',second)]);
+  const firstPicker=document.querySelector('.compare-preset select');
+  await act(async()=>{firstPicker.value='Review changes';firstPicker.dispatchEvent(new window.Event('change',{bubbles:true}))});
+  assert.match(document.querySelector('[aria-label="Comparison preview"]').textContent,/new-one.*new-two/);
+  await render(null);
+  await render([session('new-one',provider),session('other-one',provider)]);
+  const picker=document.querySelector('.compare-preset select');
+  await act(async()=>{picker.value='Review changes';picker.dispatchEvent(new window.Event('change',{bubbles:true}))});
+  assert.equal(document.querySelector('[aria-label="Comparison prompt"]').value,'Review the changes.');
+  assert.match(document.querySelector('[role=status]').textContent,/Second reviewer/);
+  assert.equal(document.querySelector('button.primary').disabled,true);
+  assert.deepEqual(sent,[]);
+  await click(document.querySelectorAll('.compare-targets input')[1]);
+  await click(named('Preview brief'));
+  assert.match(document.querySelector('.compare-brief-preview').value,/Report findings only/);
+  assert.match(document.querySelector('[aria-label="Comparison preview"]').textContent,/new-one/);
+  await click(document.querySelector('button.primary'));
+  assert.deepEqual(sent[0][2],['new-one']);
+  assert.match(sent[0][0],/Review the changes/);
+  assert.match(sent[0][0],/\+change/);
+ }finally{window.localStorage.removeItem('agentrance.comparePresets.test-presets');await act(async()=>root.unmount())}
 });
 
 test('Compare routes prompts to only the chosen providers or available existing sessions',async()=>{
@@ -808,6 +897,7 @@ test('reply references open a line in the read-only viewer and fenced code copie
  const root=createRoot(document.getElementById('root'));
  const calls=[];
  globalThis.__projectTest.invoke=async(command,args)=>{
+  if(command==='load_conversation_bookmarks')return {};
   calls.push([command,args]);
   if(command==='read_project_file')return {kind:'text',text:'one\ntwo\nthree'};
  };

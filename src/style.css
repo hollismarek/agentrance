@@ -469,8 +469,11 @@ html,body,#root{overflow:clip}
 .attachment-controls{display:flex;align-items:center}
 
 .compare-dialog{max-height:94vh;overflow:auto}
-.compare-mode{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.compare-mode select{max-width:100%;padding:5px 8px}
+.compare-preset{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px}
+.compare-preset button{padding:5px 8px}
+.compare-preset-preview textarea{display:block;width:100%}
+.compare-mode,.compare-preset-picker{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.compare-mode select,.compare-preset-picker select{max-width:100%;padding:5px 8px}
 .compare-targets{max-height:180px;overflow:auto;margin-top:8px}
 .compare-targets label{display:flex;align-items:baseline;gap:8px;padding:3px 2px;overflow-wrap:anywhere}
 .compare-targets input[type=checkbox]{display:inline-block;flex:none;width:auto;margin:0}
@@ -621,6 +624,17 @@ html,body,#root{overflow:clip}
 .find-bar{display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:5px 8px}
 .find-bar input[type=search]{flex:1;min-width:90px;width:auto;margin:0;padding:4px 6px}
 .find-bar button,.session-find,.question-nav button{padding:3px 7px;font-size:12px}
+.bookmark-icon{display:block;width:16px;height:16px;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;fill:none}
+.turn-bookmark{display:inline-flex;align-items:center;gap:4px;position:relative}
+.turn-bookmark button{padding:3px 6px;font-size:12px}
+.turn-bookmark .file-action-icon{width:16px;height:16px}
+.turn-bookmark .bookmark-note-present{background:var(--text);color:var(--control)}
+.bookmark-note-tooltip,.bookmark-note-editor{position:absolute;z-index:4;right:0;top:100%;width:max-content;max-width:min(240px,70vw);padding:6px;background:var(--control);border:1px solid var(--control-border);border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere}
+.bookmark-note-tooltip{display:none;pointer-events:none}
+.turn-bookmark>button:is(:hover,:focus-visible) .bookmark-note-tooltip{display:block}
+.bookmark-note-editor{z-index:5;display:flex;flex-wrap:wrap;gap:4px}
+.bookmark-note-editor input{max-width:100%}
+
 .question-nav{display:flex;gap:3px;flex-shrink:0}
 .find-bar [role=status]{font-size:12px}
 .chat-turn[data-find-active]{box-shadow:inset 3px 0 var(--accent)}

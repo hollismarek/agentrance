@@ -6,11 +6,20 @@ import React,{act} from 'react';
 import {createRoot} from 'react-dom/client';
 import {JSDOM} from 'jsdom';
 
-const out=await build({entryPoints:['src/components/SessionPane.tsx'],bundle:true,platform:'node',format:'cjs',external:['react'],write:false});
+const out=await build({entryPoints:['src/components/SessionPane.tsx'],bundle:true,platform:'node',format:'cjs',external:['react'],write:false,plugins:[{name:'bookmarks',setup(build){
+ build.onResolve({filter:/^@tauri-apps\/api\/core$/},()=>({path:'bookmarks',namespace:'bookmarks'}));
+ build.onLoad({filter:/.*/,namespace:'bookmarks'},()=>({contents:`
+  const saved=new Map();
+  export async function invoke(command,args){
+   if(command==='load_conversation_bookmarks')return saved.get(args.id)??args.legacy;
+   if(command==='save_conversation_bookmarks'){saved.set(args.id,args.bookmarks);return}
+   throw Error(command);
+  }`}));
+}}]});
 const module={exports:{}};
 new Function('require','module','exports',out.outputFiles[0].text)(createRequire(import.meta.url),module,module.exports);
 test('conversation tabs restore independent reading positions and follow new responses only at the bottom',async()=>{
- const dom=new JSDOM('<div id="root"></div>');
+ const dom=new JSDOM('<div id="root"></div>',{url:'https://agentrance.test'});
  const keys=['window','document','IS_REACT_ACT_ENVIRONMENT','ResizeObserver'];
  const old=keys.map(key=>Object.getOwnPropertyDescriptor(globalThis,key));
  let height=1000;const viewport=200,offsets=new WeakMap(),observers=[];
@@ -60,7 +69,9 @@ test('conversation tabs restore independent reading positions and follow new res
   const questions=[...transcript.querySelectorAll('[data-transcript-question]')];
   assert.equal(questions.length,3,'only user prompts are jump targets');
   questions.forEach((question,index)=>{
-   question.getBoundingClientRect=()=>({top:[20,460,1100][index]-transcript.scrollTop});
+   const bounds=()=>({top:[20,460,1100][index]-transcript.scrollTop});
+   question.getBoundingClientRect=bounds;
+   question.closest('.chat-turn').getBoundingClientRect=bounds;
   });
   const jump=label=>act(async()=>document.querySelector(`[aria-label="${label}"]`).click());
   await jump('Previous question');
@@ -70,6 +81,26 @@ test('conversation tabs restore independent reading positions and follow new res
   await jump('Next question');
   assert.equal(transcript.scrollTop,1100);
   assert.deepEqual(positions.get('navigation'),{top:1100,follow:false});
+  const bookmarkButtons=transcript.querySelectorAll('[data-transcript-question] [aria-label="Bookmark turn"]');
+  await act(async()=>bookmarkButtons[0].click());
+  await act(async()=>bookmarkButtons[2].click());
+  await jump('Next bookmark');
+  assert.equal(transcript.scrollTop,20,'next wraps past the last bookmark');
+  await jump('Previous bookmark');
+  assert.equal(transcript.scrollTop,1100,'previous wraps past the first bookmark');
+  await jump('Next bookmark');
+  assert.equal(transcript.scrollTop,20,'cycling skips unbookmarked turns');
+  const bookmarkEvents=[
+   {kind:'delta',data:'Provider greeting'},
+   ...['First','Second','Third'].flatMap(data=>[{kind:'user',data},{kind:'delta',data:'Long answer'},{kind:'done'}]),
+  ];
+  await show('another-conversation');
+  assert.equal(document.querySelector('[aria-label="Next bookmark"]'),null);
+  await show('navigation','Answer',bookmarkEvents);
+  assert.equal(document.querySelectorAll('[data-transcript-bookmark]').length,2);
+  await jump('Remove bookmark');
+  assert.equal(document.querySelectorAll('[data-transcript-bookmark]').length,1);
+
 
  }finally{
   await act(async()=>root.unmount());dom.window.close();
