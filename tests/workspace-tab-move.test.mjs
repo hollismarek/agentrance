@@ -39,25 +39,47 @@ async function mount(workspaceId='first'){
  return {root,actions};
 }
 
-test('dragging a tab to another pane dispatches a move and highlights the drop target',async()=>{
+test('pointer release in another pane moves the tab without a native drop event',async()=>{
  const {root,actions}=await mount();
  try{
-  const transfer={values:{},effectAllowed:'',dropEffect:'',setData(type,value){this.values[type]=value},getData(type){return this.values[type]??''}};
   const tab=document.querySelector('[data-session-tab="a"]');
+  const frame=document.querySelector('.workspace');
   const bars=document.querySelectorAll('.pane-tabbar');
-  const dragStart=new window.Event('dragstart',{bubbles:true,cancelable:true});
-  Object.defineProperty(dragStart,'dataTransfer',{value:transfer});
-  await act(async()=>tab.dispatchEvent(dragStart));
-  const dragOver=new window.Event('dragover',{bubbles:true,cancelable:true});
-  Object.defineProperty(dragOver,'dataTransfer',{value:transfer});
-  await act(async()=>bars[1].dispatchEvent(dragOver));
+  const destination=document.querySelector('[data-workspace-pane="1"] .empty');
+  document.elementFromPoint=x=>x>=100?destination:null;
+  let captured;
+  frame.setPointerCapture=id=>{captured=id};
+  frame.hasPointerCapture=id=>captured===id;
+  frame.releasePointerCapture=()=>{captured=undefined};
+  const pointer=(target,type,x,buttons=1)=>act(async()=>{
+   const event=new window.MouseEvent(type,{bubbles:true,cancelable:true,clientX:x,button:0,buttons});
+   Object.defineProperties(event,{pointerId:{value:7},pointerType:{value:'mouse'}});
+   target.dispatchEvent(event);
+  });
+  await pointer(tab,'pointerdown',0);
+  await pointer(tab,'pointermove',3);
+  assert.equal(captured,undefined,'small movements remain clicks');
+  await pointer(tab,'pointerup',3,0);
+  await act(async()=>tab.click());
+  assert.ok(actions.some(action=>action.type==='select'));
+  await pointer(tab,'pointerdown',0);
+  await pointer(tab,'pointermove',120);
+  assert.equal(captured,7);
   assert.ok(bars[1].classList.contains('drop-target'));
-  const drop=new window.Event('drop',{bubbles:true,cancelable:true});
-  Object.defineProperty(drop,'dataTransfer',{value:transfer});
-  await act(async()=>bars[1].dispatchEvent(drop));
+  await pointer(frame,'pointercancel',120,0);
+  assert.equal(captured,undefined);
+  assert.ok(!bars[1].classList.contains('drop-target'));
+  assert.ok(!actions.some(action=>action.type==='move'));
+  await pointer(tab,'pointerdown',0);
+  await pointer(tab,'pointermove',120);
+  await pointer(frame,'pointerup',50,0);
+  assert.ok(!actions.some(action=>action.type==='move'),'release location takes precedence over the last hover');
+  await pointer(tab,'pointerdown',0);
+  await pointer(tab,'pointermove',120);
+  await pointer(frame,'pointerup',120,0);
   assert.deepEqual(actions.filter(action=>action.type==='move'),[{type:'move',id:'a',pane:1}]);
   assert.ok(!bars[1].classList.contains('drop-target'));
- }finally{await act(async()=>root.unmount())}
+ }finally{delete document.elementFromPoint;await act(async()=>root.unmount())}
 });
 
 test('tab context menu supports Shift+F10, pane selection and Escape focus return',async()=>{

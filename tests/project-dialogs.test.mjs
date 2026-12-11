@@ -336,11 +336,13 @@ test('Compare routes prompts to only the chosen providers or available existing 
 test('backup flushes workspace before export and restore requires explicit confirmation',async()=>{
  const root=createRoot(document.getElementById('root'));
  const calls=[];
+ let destination=null,exportError=false;
  Object.assign(globalThis.__projectTest,{
   invoke:async(command,args)=>{
    calls.push([command,args]);
+   if(command==='create_backup'&&exportError)throw Error('Could not save backup');
   },
-  save:async()=>'/backup-new.zip',
+  save:async()=>destination,
   open:async()=>'/backup-existing.zip',
  });
  async function click(label){
@@ -350,11 +352,23 @@ test('backup flushes workspace before export and restore requires explicit confi
   await act(async()=>button.click());
  }
  try{
-  await act(async()=>root.render(React.createElement(module.exports.BackupDialog,{
-   onClose(){},profile:{pending:false,hasPrevious:false},onStaged(){},flushWorkspace:async()=>{calls.push(['flush'])},
+  const show=()=>act(async()=>root.render(React.createElement(module.exports.BackupDialog,{
+   onClose(){root.render(null)},profile:{pending:false,hasPrevious:false},onStaged(){},flushWorkspace:async()=>{calls.push(['flush'])},
   })));
+  await show();
+  await click('Create backup…');
+  assert.deepEqual(calls,[]);
+  assert.ok(document.querySelector('.backup-dialog'));
+  destination='/backup-new.zip';
+  exportError=true;
+  await click('Create backup…');
+  assert.match(document.querySelector('[role="alert"]').textContent,/Could not save backup/);
+  exportError=false;
+  calls.length=0;
   await click('Create backup…');
   assert.deepEqual(calls,[['flush'],['create_backup',{destination:'/backup-new.zip'}]]);
+  assert.equal(document.querySelector('.backup-dialog'),null);
+  await show();
   await click('Restore backup…');
   assert.match(document.body.textContent,/backup-existing\.zip/);
   assert.equal(calls.length,2);

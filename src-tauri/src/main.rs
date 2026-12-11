@@ -615,11 +615,6 @@ fn messages(app: tauri::AppHandle, id: String) -> Result<Value, String> {
 fn main() {
     let mut context = tauri::generate_context!();
     channel::configure(context.config_mut(), cfg!(debug_assertions));
-    // Let WebView2 deliver HTML drag events to the pane tab bars.
-    #[cfg(windows)]
-    for window in &mut context.config_mut().app.windows {
-        window.drag_drop_enabled = false;
-    }
     #[cfg(debug_assertions)]
     context.set_default_window_icon(Some(tauri::include_image!("icons/dev/icon.png")));
     // GTK3's Wayland backend derives xdg_toplevel.app_id from the program

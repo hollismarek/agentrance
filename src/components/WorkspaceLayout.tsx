@@ -44,7 +44,8 @@ export function WorkspaceLayout({workspaceId='default',projectTab,workspace,disp
   const count=paneCount(workspace.mode);
   const [dropTargetPane,setDropTargetPane]=useState<number|null>(null);
   const [moveMenu,setMoveMenu]=useState<{id:string;pane:number;trigger:HTMLButtonElement;left:number;top:number}|null>(null);
-  const draggedTab=useRef<string|null>(null);
+  const tabDrag=useRef<{id:string;pointer:number;x:number;y:number;moving:boolean}|null>(null);
+  const suppressTabClick=useRef(false);
   const moveMenuRef=useRef<HTMLDivElement>(null);
   const firstMoveOption=useRef<HTMLButtonElement>(null);
   const focusedPane=maximized?workspace.focus:null;
@@ -85,22 +86,51 @@ export function WorkspaceLayout({workspaceId='default',projectTab,workspace,disp
     setMoveMenu(null);
     requestAnimationFrame(()=>Array.from(document.querySelectorAll<HTMLButtonElement>('[data-session-tab]')).find(tab=>tab.dataset.sessionTab===id)?.focus());
   }
-  function dragOverPane(pane:number,event:React.DragEvent<HTMLDivElement>){
-    const id=draggedTab.current||event.dataTransfer.getData('text/plain');
-    const source=workspace.groups.findIndex(group=>group.includes(id));
-    if(!id||source<0||source===pane||pane>=count){setDropTargetPane(null);return}
-    event.preventDefault();
-    event.dataTransfer.dropEffect='move';
-    setDropTargetPane(current=>current===pane?current:pane);
-  }
-  function dropOnPane(pane:number,event:React.DragEvent<HTMLDivElement>){
-    const id=draggedTab.current||event.dataTransfer.getData('text/plain');
-    const source=workspace.groups.findIndex(group=>group.includes(id));
-    if(!id||source<0||source===pane||pane>=count)return;
-    event.preventDefault();
-    moveTab(id,pane);
-    draggedTab.current=null;
+  function cancelTabDrag(){
+    const drag=tabDrag.current;
+    tabDrag.current=null;
+    const frame=splitRef.current;
+    if(drag&&frame?.hasPointerCapture?.(drag.pointer))frame.releasePointerCapture(drag.pointer);
     setDropTargetPane(null);
+  }
+  useEffect(()=>{
+    window.addEventListener('blur',cancelTabDrag);
+    return ()=>window.removeEventListener('blur',cancelTabDrag);
+  },[]);
+  useEffect(()=>{cancelTabDrag()},[workspaceId,workspace.mode,maximized]);
+  function startTabDrag(event:React.PointerEvent<HTMLDivElement>){
+    suppressTabClick.current=false;
+    if(event.button!==0||event.pointerType==='touch'||tabDrag.current)return;
+    const tab=(event.target as Element).closest<HTMLElement>('[data-tab-movable]');
+    if(!tab?.dataset.sessionTab)return;
+    tabDrag.current={id:tab.dataset.sessionTab,pointer:event.pointerId,x:event.clientX,y:event.clientY,moving:false};
+  }
+  function tabDestination(event:React.PointerEvent<HTMLDivElement>,id:string){
+    const pane=document.elementFromPoint(event.clientX,event.clientY)?.closest<HTMLElement>('[data-workspace-pane]');
+    if(!pane||!event.currentTarget.contains(pane))return null;
+    const target=Number(pane.dataset.workspacePane);
+    const source=workspace.groups.findIndex(group=>group.includes(id));
+    return source>=0&&target>=0&&target<count&&target!==source?target:null;
+  }
+  function trackTabDrag(event:React.PointerEvent<HTMLDivElement>){
+    const drag=tabDrag.current;
+    if(!drag||event.pointerId!==drag.pointer)return;
+    if((event.buttons&1)===0){cancelTabDrag();return}
+    if(!drag.moving){
+      if(Math.hypot(event.clientX-drag.x,event.clientY-drag.y)<6)return;
+      drag.moving=true;
+      suppressTabClick.current=true;
+      event.currentTarget.setPointerCapture(event.pointerId);
+    }
+    event.preventDefault();
+    setDropTargetPane(tabDestination(event,drag.id));
+  }
+  function finishTabDrag(event:React.PointerEvent<HTMLDivElement>){
+    const drag=tabDrag.current;
+    if(!drag||event.pointerId!==drag.pointer)return;
+    const destination=drag.moving?tabDestination(event,drag.id):null;
+    cancelTabDrag();
+    if(destination!==null)moveTab(drag.id,destination);
   }
   useEffect(()=>{
     const frame=splitRef.current;
@@ -125,7 +155,14 @@ export function WorkspaceLayout({workspaceId='default',projectTab,workspace,disp
     setRatio(clampRatio(100*(position-dividerSize/2)/Math.max(1,length-dividerSize)));
   }
   return (
-      <div className="workspace-frame"><div ref={splitRef} className={`workspace ${focusedPane!==null?'single':workspace.mode} ${count>2&&focusedPane===null?'multi':''}`}>
+      <div className="workspace-frame"><div ref={splitRef} className={`workspace ${focusedPane!==null?'single':workspace.mode} ${count>2&&focusedPane===null?'multi':''}`}
+        onPointerDown={startTabDrag} onPointerMove={trackTabDrag} onPointerUp={finishTabDrag}
+        onPointerLeave={()=>{if(tabDrag.current&&!tabDrag.current.moving)cancelTabDrag()}}
+        onPointerCancel={event=>{if(tabDrag.current?.pointer===event.pointerId)cancelTabDrag()}}
+        onLostPointerCapture={event=>{if(tabDrag.current?.pointer===event.pointerId)cancelTabDrag()}}
+        onDragStart={event=>{if((event.target as Element).closest('[data-session-tab]'))event.preventDefault()}}
+        onKeyDown={event=>{if(event.key==='Escape'&&tabDrag.current){event.preventDefault();cancelTabDrag()}}}
+        onClickCapture={event=>{if(suppressTabClick.current&&event.detail){suppressTabClick.current=false;event.stopPropagation()}}}>
         {paneIndices.map(p=>{
           const id=workspace.selected[p],session=desk.sessions.find(s=>s.id===id);
           const provider=session?resumeProvider(providers,session):undefined;
@@ -138,15 +175,13 @@ export function WorkspaceLayout({workspaceId='default',projectTab,workspace,disp
               style={{flexBasis:dividerSize}}
               onPointerDown={e=>{if(canResize){e.currentTarget.setPointerCapture(e.pointerId);resize(e)}}} onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))resize(e)}} onPointerUp={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId)}}
               onKeyDown={e=>{if(canResize&&['ArrowLeft','ArrowUp','ArrowRight','ArrowDown','Home'].includes(e.key)){e.preventDefault();setRatio(e.key==='Home'?50:clampRatio(ratio+(['ArrowLeft','ArrowUp'].includes(e.key)?-5:5)))}}}/>}
-            <section aria-label={`Conversation pane ${p+1}`} className={`workspace-pane ${workspace.focus===p?'focused':''}`} style={{flex:`${count!==2||focusedPane!==null?1:p===0?ratio:100-ratio} 1 0%`,minHeight:stacked?stackedPaneMinimum:undefined}} onFocusCapture={()=>dispatch({type:'focus',pane:p})} onPointerDown={()=>dispatch({type:'focus',pane:p})}>
-              <div className={`pane-tabbar${dropTargetPane===p?' drop-target':''}`} onDragOver={event=>dragOverPane(p,event)} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node))setDropTargetPane(null)}} onDrop={event=>dropOnPane(p,event)}>
+            <section data-workspace-pane={p} aria-label={`Conversation pane ${p+1}`} className={`workspace-pane ${workspace.focus===p?'focused':''}`} style={{flex:`${count!==2||focusedPane!==null?1:p===0?ratio:100-ratio} 1 0%`,minHeight:stacked?stackedPaneMinimum:undefined}} onFocusCapture={()=>dispatch({type:'focus',pane:p})} onPointerDown={()=>dispatch({type:'focus',pane:p})}>
+              <div className={`pane-tabbar${dropTargetPane===p?' drop-target':''}`}>
                 <div className="tabs" role="tablist" aria-label={`Pane ${p+1} tabs`}>{workspace.groups[p].map(tabId=>{
                   if(projectTab?.id===tabId)return <div className="session-tab" key={tabId}>
                     <button type="button" role="tab" aria-selected={tabId===id} aria-haspopup={count>1?'menu':undefined}
-                      data-session-tab={tabId} className={tabId===id?'active':''} draggable={count>1}
+                      data-session-tab={tabId} className={tabId===id?'active':''} data-tab-movable={count>1&&!maximized||undefined}
                       onClick={()=>dispatch({type:'select',pane:p,id:tabId})}
-                      onDragStart={event=>{event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',tabId);draggedTab.current=tabId}}
-                      onDragEnd={()=>{draggedTab.current=null;setDropTargetPane(null)}}
                       onContextMenu={event=>{if(count>1){event.preventDefault();openMoveMenu(tabId,p,event.currentTarget)}}}
                       onKeyDown={event=>{if(count>1&&(event.key==='ContextMenu'||event.key==='F10'&&event.shiftKey)){event.preventDefault();openMoveMenu(tabId,p,event.currentTarget)}}}>
                       <span className="tab-title">Project files</span>
@@ -156,7 +191,7 @@ export function WorkspaceLayout({workspaceId='default',projectTab,workspace,disp
                   const tab=desk.sessions.find(s=>s.id===tabId);if(!tab)return null;
                   return <ConversationTab key={tabId} session={tab} provider={resumeProvider(providers,tab)} selected={tabId===id} pane={p} canMove={count>1}
                     onSelect={()=>dispatch({type:'select',pane:p,id:tabId})} onClose={()=>void desk.close(tabId)}
-                    onTabDragStart={dragId=>{draggedTab.current=dragId;setDropTargetPane(null)}} onTabDragEnd={()=>{draggedTab.current=null;setDropTargetPane(null)}}
+                    movable={!maximized}
                     onOpenMoveMenu={openMoveMenu}/>;
                 })}</div>
                 <div className="pane-actions">

@@ -16,7 +16,6 @@ export function BackupDialog({onClose,flushWorkspace,profile,onStaged}: {
   const [archive,setArchive] = useState<string|null>(null);
   const [switchingBack,setSwitchingBack] = useState(false);
   const [busy,setBusy] = useState(false);
-  const [status,setStatus] = useState('');
   const [error,setError] = useState('');
 
   useEffect(()=>{
@@ -28,7 +27,6 @@ export function BackupDialog({onClose,flushWorkspace,profile,onStaged}: {
   async function run(action:()=>Promise<void>) {
     setBusy(true);
     setError('');
-    setStatus('');
     try {await action()}
     catch(reason){setError(String(reason))}
     finally{setBusy(false)}
@@ -44,7 +42,7 @@ export function BackupDialog({onClose,flushWorkspace,profile,onStaged}: {
       if(!destination)return;
       await flushWorkspace();
       await invoke('create_backup',{destination});
-      setStatus(`Backup saved to ${destination}`);
+      onClose();
     });
   }
 
@@ -90,7 +88,6 @@ export function BackupDialog({onClose,flushWorkspace,profile,onStaged}: {
       <p className="backup-path">{archive}</p>
     </div>}
     {busy&&<p role="status">Working…</p>}
-    {status&&<p className="backup-path" role="status">{status}</p>}
     {error&&<p role="alert" className="error">{error}</p>}
     <div className="dialog-actions">
       {switchingBack?<>

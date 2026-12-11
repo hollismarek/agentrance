@@ -132,7 +132,7 @@ test('four-pane workspace renders independent labeled composers and compact pane
  assert.match(html,/First draft/);assert.match(html,/Fourth draft/);
  assert.equal((html.match(/aria-label="Focus pane"/g)||[]).length,4);
  assert.equal((html.match(/aria-haspopup="menu"/g)||[]).length,4);
- assert.match(html,/draggable="true"/);
+ assert.match(html,/data-tab-movable="true"/);
  assert.doesNotMatch(html,/Move to…|Show all panes<\/button>|Focus pane<\/button>/);
  assert.doesNotMatch(html,/Resize conversation panes/);
 });
