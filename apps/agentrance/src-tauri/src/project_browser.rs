@@ -1,80 +1,9 @@
-use crate::{
-    project_brief::{Git, GIT_TIMEOUT},
-    project_file::project_path,
-};
-use serde::Serialize;
-use std::{collections::HashSet, fs, path::Path};
+use crate::project_brief::{Git, GIT_TIMEOUT};
+use agentrance_project::{list_directory, ProjectDirectory};
+use std::{collections::HashSet, path::Path};
 
 const ENTRY_LIMIT: usize = 4_000;
 const SCAN_LIMIT: usize = 8_000;
-
-#[derive(Serialize)]
-pub struct DirectoryEntry {
-    name: String,
-    directory: bool,
-}
-
-#[derive(Serialize)]
-pub struct ProjectDirectory {
-    project: String,
-    entries: Vec<DirectoryEntry>,
-    partial: bool,
-}
-
-fn list_directory(
-    project: &str,
-    directory: &str,
-    show_hidden: bool,
-    scan_limit: usize,
-) -> Result<ProjectDirectory, String> {
-    let (root, folder) = project_path(project, directory)?;
-    let contents = fs::read_dir(folder).map_err(|e| format!("Could not open the folder: {e}"))?;
-    let mut entries = Vec::new();
-    let mut partial = false;
-    for (index, entry) in contents.enumerate() {
-        if index >= scan_limit {
-            partial = true;
-            break;
-        }
-        let entry = entry.map_err(|e| format!("Could not list the folder: {e}"))?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if name.eq_ignore_ascii_case(".git") || (!show_hidden && name.starts_with('.')) {
-            continue;
-        }
-        #[cfg(windows)]
-        if !show_hidden {
-            use std::os::windows::fs::MetadataExt;
-            const FILE_ATTRIBUTE_HIDDEN: u32 = 0x02;
-            if entry
-                .metadata()
-                .is_ok_and(|metadata| metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
-            {
-                continue;
-            }
-        }
-        let kind = entry
-            .file_type()
-            .map_err(|e| format!("Could not inspect a folder entry: {e}"))?;
-        if kind.is_dir() || kind.is_file() {
-            entries.push(DirectoryEntry {
-                name,
-                directory: kind.is_dir(),
-            });
-        }
-    }
-    entries.sort_by(|a, b| {
-        b.directory
-            .cmp(&a.directory)
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    Ok(ProjectDirectory {
-        project: root.to_string_lossy().into_owned(),
-        entries,
-        partial,
-    })
-}
 
 async fn hide_ignored(result: &mut ProjectDirectory, directory: &str) -> Result<(), String> {
     let Ok(git) = Git::new(&result.project) else {
@@ -147,6 +76,7 @@ pub async fn list_project_directory(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::process::Command;
 
     #[test]

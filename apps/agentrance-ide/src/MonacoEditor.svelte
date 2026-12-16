@@ -1,0 +1,64 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { editor, KeyCode, KeyMod, Uri } from 'monaco-editor';
+  import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker';
+  import CssWorker from 'monaco-editor/language/css/css.worker.js?worker';
+  import HtmlWorker from 'monaco-editor/language/html/html.worker.js?worker';
+  import JsonWorker from 'monaco-editor/language/json/json.worker.js?worker';
+  import TypeScriptWorker from 'monaco-editor/language/typescript/ts.worker.js?worker';
+
+  Object.assign(globalThis, {
+    MonacoEnvironment: {
+      getWorker(_moduleId: string, label: string) {
+        switch (label) {
+          case 'css': case 'less': case 'scss': return new CssWorker();
+          case 'html': case 'handlebars': case 'razor': return new HtmlWorker();
+          case 'json': return new JsonWorker();
+          case 'typescript': case 'javascript': return new TypeScriptWorker();
+          default: return new EditorWorker();
+        }
+      },
+    },
+  });
+
+  let { path, initialText, readOnly, onChange, onSave }: {
+    path: string;
+    initialText: string;
+    readOnly: boolean;
+    onChange: (text: string) => void;
+    onSave: () => void;
+  } = $props();
+
+  let container: HTMLDivElement;
+  let instance = $state.raw<editor.IStandaloneCodeEditor>();
+
+  onMount(() => {
+    const model = editor.createModel(initialText, undefined, Uri.from({ scheme: 'project', path: '/' + path }));
+    const view = editor.create(container, {
+      model,
+      theme: 'vs-dark',
+      automaticLayout: true,
+      ariaLabel: 'Editor for ' + path,
+      minimap: { enabled: false },
+      readOnly,
+    });
+    instance = view;
+    const change = model.onDidChangeContent(() => onChange(model.getValue(undefined, true)));
+    view.addCommand(KeyMod.CtrlCmd | KeyCode.KeyS, () => onSave());
+    view.focus();
+
+    return () => {
+      change.dispose();
+      view.dispose();
+      model.dispose();
+    };
+  });
+
+  $effect(() => instance?.updateOptions({ readOnly }));
+</script>
+
+<div class="editor" bind:this={container}></div>
+
+<style>
+  .editor { flex: 1; min-height: 0; }
+</style>

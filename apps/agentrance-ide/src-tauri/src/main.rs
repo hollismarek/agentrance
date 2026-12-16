@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod file;
+mod project;
+
 use tauri::Manager;
 
 fn main() {
@@ -18,6 +21,15 @@ fn main() {
     gtk::glib::set_prgname(Some(context.config().identifier.as_str()));
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(project::OpenProject::default())
+        .invoke_handler(tauri::generate_handler![
+            project::open_project,
+            project::list_project_folder,
+            file::read_file,
+            file::save_file,
+            file::confirm_discard
+        ])
         .setup(|app| {
             std::fs::create_dir_all(app.path().app_data_dir()?)?;
             Ok(())

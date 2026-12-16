@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::{
     fs,
     io::{Cursor, Read},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 pub(crate) const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
@@ -45,22 +45,7 @@ pub(crate) fn previews_as_image(path: &Path) -> bool {
     ImageKind::from_path(path).is_some()
 }
 
-pub(crate) fn project_path(project: &str, relative: &str) -> Result<(PathBuf, PathBuf), String> {
-    let relative = Path::new(relative);
-    if !relative
-        .components()
-        .all(|part| matches!(part, Component::Normal(_)))
-    {
-        return Err("Choose a path inside the project.".into());
-    }
-    let root = PathBuf::from(crate::platform::project_directory(Path::new(project))?);
-    let path = dunce::canonicalize(root.join(relative))
-        .map_err(|error| format!("Could not locate the project path: {error}"))?;
-    if !path.starts_with(&root) {
-        return Err("The path points outside the project.".into());
-    }
-    Ok((root, path))
-}
+pub(crate) use agentrance_project::project_path;
 
 fn working_file(project: &str, file: &str) -> Result<(PathBuf, fs::Metadata), String> {
     if file.is_empty() {

@@ -8,8 +8,10 @@ the IDE to help develop and review its own code.
 
 ## Current state
 
-- `apps/agentrance-ide` contains a placeholder Svelte/TypeScript frontend and a
-  Tauri 2/Rust app. Its stable identity is `local.agentrance.ide`, and its
+- `apps/agentrance-ide` contains a Svelte/TypeScript frontend and a Tauri 2/Rust
+  app. The explorer opens a local folder through the native picker and browses
+  its subfolders. Select a UTF-8 file to edit it in Monaco. Save with the
+  toolbar or Ctrl+S (Cmd+S on macOS). Its stable identity is `local.agentrance.ide`, and its
   development identity is `local.agentrance.ide.dev`. Each resolves its own
   application data directory.
 - `apps/agentrance` contains the independently installable React application.
@@ -18,8 +20,10 @@ the IDE to help develop and review its own code.
   conversations while restarting the IDE development build.
 - Both apps use the root npm and Cargo workspaces. The shared
   `crates/agentrance-acp` crate currently contains the session resume capability
-  helper. Extract transport or provider code incrementally when an IDE feature
-  needs it. Preserve the existing behavior and tests when moving code.
+  helper. The `crates/agentrance-project` crate provides project path validation
+  and bounded directory listings for both apps. Extract transport or provider
+  code incrementally when an IDE feature needs it. Preserve the existing
+  behavior and tests when moving code.
 - Both Linux Debian packages were built and their binaries launched side by
   side with isolated test data. macOS and Windows packaging remain to be
   verified on their respective platforms.

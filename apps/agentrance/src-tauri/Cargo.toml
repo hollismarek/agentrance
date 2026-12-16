@@ -6,6 +6,7 @@ license = "MIT"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 [dependencies]
+agentrance-project = { path = "../../../crates/agentrance-project" }
 agentrance-acp = { path = "../../../crates/agentrance-acp" }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }

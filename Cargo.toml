@@ -3,5 +3,6 @@ members = [
     "apps/agentrance/src-tauri",
     "apps/agentrance-ide/src-tauri",
     "crates/agentrance-acp",
+    "crates/agentrance-project",
 ]
 resolver = "2"
