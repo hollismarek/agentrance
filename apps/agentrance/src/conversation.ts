@@ -3,7 +3,7 @@ import {kiroCredits,turnUsage,type TurnUsage} from './turnUsage';
 import {contextMeasurement,type ContextMeasurement} from './contextUsage';
 export type Compaction={id:string;offset:number;status:string;summary:string;error?:string;before?:ContextMeasurement;after?:ContextMeasurement};
 export type RetryPrompt={text:string;attachmentNames:string[]};
-export type ChatTurn={key:string;question:string|null;retryPrompt?:RetryPrompt;answer:string;errors:string[];complete:boolean;usage?:TurnUsage;kiroCredits?:number;stopReason?:string;compactions?:Compaction[]};
+export type ChatTurn={key:string;question:string|null;retryPrompt?:RetryPrompt;answer:string;errors:string[];complete:boolean;usage?:TurnUsage;kiroCredits?:number;stopReason?:string;compactions?:Compaction[];modelChange?:{from:string;to:string}};
 export function conversationTurns(events:ActivityEvent[],busy=false):ChatTurn[]{
   const turns:ChatTurn[]=[];let current:ChatTurn|undefined;
   const compactions=new Map<string,Compaction>();
@@ -39,6 +39,8 @@ export function conversationTurns(events:ActivityEvent[],busy=false):ChatTurn[]{
         if(e.data.summary===null||typeof e.data.summary==='string')compaction.summary=e.data.summary??'';
         if(e.data.error===null||typeof e.data.error==='string')compaction.error=e.data.error??undefined;
       }
+    }else if(e.kind==='model_changed'&&typeof e.data?.from==='string'&&typeof e.data?.to==='string'){
+      turns.push({key,question:null,answer:'',errors:[],complete:true,modelChange:{from:e.data.from,to:e.data.to}});
     }else if(e.kind==='user'){
       const text=typeof e.data==='string'?e.data:e.data?.text;
       if(typeof text!=='string')continue;

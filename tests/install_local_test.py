@@ -13,9 +13,9 @@ spec.loader.exec_module(installer)
 class StableInstallTests(unittest.TestCase):
     def setup_project(self, folder):
         root = Path(folder) / 'project'
-        icons = root / 'src-tauri/icons'
+        icons = root / 'apps/agentrance/src-tauri/icons'
         icons.mkdir(parents=True)
-        (root / 'src-tauri/tauri.conf.json').write_text('{"identifier":"local.agentdesk.app"}')
+        (root / 'apps/agentrance/src-tauri/tauri.conf.json').write_text('{"identifier":"local.agentdesk.app"}')
         for name in ('32x32.png','128x128.png','icon.png'):
             (icons / name).write_bytes(name.encode())
         (root / 'LICENSE').write_text('MIT notice')
@@ -60,10 +60,10 @@ class StableInstallTests(unittest.TestCase):
             installer.promote(root,binary,data)
             stable=data / 'applications/local.agentdesk.app.desktop'
             before=stable.read_text()
-            debug=root / 'src-tauri/target/debug/agent-desk'
+            debug=root / 'target/debug/agent-desk'
             debug.parent.mkdir(parents=True)
             debug.write_text('debug');debug.chmod(0o755)
-            icons=root / 'src-tauri/icons/dev';icons.mkdir()
+            icons=root / 'apps/agentrance/src-tauri/icons/dev';icons.mkdir()
             for name in ('32x32.png','128x128.png','icon.png'):(icons/name).write_text('dev')
             installer.register_dev(root,data)
             entry=(data / 'applications/local.agentdesk.app.dev.desktop').read_text()

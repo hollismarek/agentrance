@@ -11,6 +11,7 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / 'apps/agentrance'
 
 
 def key_value(value):
@@ -68,14 +69,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--install', action='store_true')
     parser.add_argument('--data-dir', type=Path, default=Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share'))
-    parser.add_argument('--binary', type=Path, default=ROOT / 'src-tauri/target/release/agent-desk')
+    parser.add_argument('--binary', type=Path, default=ROOT / 'target/release/agent-desk')
     args = parser.parse_args()
-    identifier = json.loads((ROOT / 'src-tauri/tauri.conf.json').read_text())['identifier']
+    identifier = json.loads((APP / 'src-tauri/tauri.conf.json').read_text())['identifier']
     if not args.install:
         print(desktop_entry(ROOT, args.binary.resolve(), identifier))
         print('Target:', args.data_dir / 'applications' / (identifier + '.desktop'))
         return
-    for path in install(ROOT, args.binary, args.data_dir, identifier):
+    for path in install(ROOT, args.binary, args.data_dir, identifier, icon_dir=APP / 'src-tauri/icons'):
         print('Installed:', path)
     # Refresh menu/icon discovery only. Do not launch or interrupt the app.
     commands = [

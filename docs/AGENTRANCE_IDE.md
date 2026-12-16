@@ -1,0 +1,74 @@
+# Agentrance IDE
+
+Agentrance IDE is a local-first desktop editor for working on a project with AI
+agents through the Agent Client Protocol (ACP). The first milestone is a small
+end-to-end workflow for opening a project, editing a file, running a command,
+and asking an agent to work in the same project. The longer-term goal is for
+the IDE to help develop and review its own code.
+
+## Current state
+
+- `apps/agentrance-ide` contains a placeholder Svelte/TypeScript frontend and a
+  Tauri 2/Rust app. Its stable identity is `local.agentrance.ide`, and its
+  development identity is `local.agentrance.ide.dev`. Each resolves its own
+  application data directory.
+- `apps/agentrance` contains the independently installable React application.
+  It retains its installed identity and existing history, provider settings,
+  and workspace data. Use the installed Stable app for coding and review
+  conversations while restarting the IDE development build.
+- Both apps use the root npm and Cargo workspaces. The shared
+  `crates/agentrance-acp` crate currently contains the session resume capability
+  helper. Extract transport or provider code incrementally when an IDE feature
+  needs it. Preserve the existing behavior and tests when moving code.
+- Both Linux Debian packages were built and their binaries launched side by
+  side with isolated test data. macOS and Windows packaging remain to be
+  verified on their respective platforms.
+
+## First vertical slice
+
+1. Pick a local project folder and browse its files.
+2. Open, edit, and save a file with Monaco.
+3. Run a command from an integrated terminal rooted in the selected project.
+4. Start an ACP session rooted in the same project, stream agent output, and
+   route permission requests through explicit user approval.
+
+Verify the workflow against a disposable project. Pay particular attention to
+project-root changes, unsaved edits, terminal and agent process cleanup, and
+the distinction between an agent's requested action and a user's approval.
+
+## Independent agent review
+
+Use a separate Agentrance conversation for each reviewer and set its provider
+working directory to this checkout. Share the change's intent, the exact Git
+revision range or working-tree diff, this brief, and any checks already run.
+Reviewers can return findings in their conversations for the implementation
+agent or developer to triage. After a fix, give the reviewer the updated diff
+and ask it to recheck the original finding.
+
+A prompt to use in a review conversation:
+
+> Review the supplied Agentrance IDE diff against `docs/AGENTRANCE_IDE.md` and
+> the stated change intent. Inspect the relevant code and tests. Check for
+> correctness, regressions in standalone Agentrance, data-directory isolation,
+> project path containment, explicit ACP approvals, and process cleanup where
+> the change touches those areas. Report findings in severity order with file
+> and line references, the scenario that triggers each issue, and the impact.
+> State which checks you actually ran and any remaining verification gaps.
+> Leave the working tree untouched unless asked to make a fix.
+
+## Local development
+
+Run these commands from the repo root:
+
+```sh
+npm ci
+npm run tauri --workspace agentrance-ide -- dev
+npm run build --workspace agentrance-ide
+cargo test --locked --workspace
+npm test
+```
+
+Run `npm run tauri --workspace agentrance-ide -- build` for the IDE installer
+and `npm run tauri build` for the Agentrance installer. See
+[HANDOFF.md](HANDOFF.md) for Agentrance development and
+[MILESTONES.md](MILESTONES.md) for its development history.

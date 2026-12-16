@@ -29,7 +29,7 @@ def atomic_json(path, value):
 
 def promote(root, binary, data, rollback=False):
     """Stage immutable files, then switch launcher; never touch conversation data."""
-    identifier = json.loads((root / 'src-tauri/tauri.conf.json').read_text())['identifier']
+    identifier = json.loads((root / 'apps/agentrance/src-tauri/tauri.conf.json').read_text())['identifier']
     base = data / 'agent-desk'
     manifest = base / 'install.json'
     old = json.loads(manifest.read_text()) if manifest.exists() else {}
@@ -44,7 +44,7 @@ def promote(root, binary, data, rollback=False):
     else:
         if not binary.is_file() or not os.access(binary, os.X_OK):
             raise ValueError('Build the release binary first')
-        icons = root / 'src-tauri/icons'
+        icons = root / 'apps/agentrance/src-tauri/icons'
         license_file = root / 'LICENSE'
         icon_files = [icons / name for name in ('32x32.png', '128x128.png', 'icon.png')]
         digest = hashlib.sha256()
@@ -71,9 +71,9 @@ def promote(root, binary, data, rollback=False):
 
 def register_dev(root, data):
     # Hidden metadata gives Wayland the correct DEV icon; npm starts the dev app.
-    return desktop.install(root, root / 'src-tauri/target/debug/agent-desk', data,
+    return desktop.install(root, root / 'target/debug/agent-desk', data,
                            'local.agentdesk.app.dev', name='Agentrance Development',
-                           hidden=True, icon_dir=root / 'src-tauri/icons/dev')
+                           hidden=True, icon_dir=root / 'apps/agentrance/src-tauri/icons/dev')
 
 
 def main():
@@ -83,7 +83,7 @@ def main():
     action.add_argument('--rollback', action='store_true')
     action.add_argument('--register-dev', action='store_true')
     parser.add_argument('--data-dir', type=Path, default=Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share'))
-    parser.add_argument('--binary', type=Path, default=ROOT / 'src-tauri/target/release/agent-desk')
+    parser.add_argument('--binary', type=Path, default=ROOT / 'target/release/agent-desk')
     args = parser.parse_args()
     if sys.platform != 'linux':
         parser.error('This helper installs Linux desktop entries. Use npm run tauri build and the native installer on Windows/macOS.')
@@ -96,7 +96,7 @@ def main():
         print('Registered:', *register_dev(ROOT, args.data_dir), sep='\n')
     else:
         print('Stable application:', promote(ROOT, args.binary.resolve(), args.data_dir, args.rollback))
-        if args.install and (ROOT / 'src-tauri/target/debug/agent-desk').is_file():
+        if args.install and (ROOT / 'target/debug/agent-desk').is_file():
             register_dev(ROOT, args.data_dir)
             print('Registered hidden Development icon metadata')
     for command in [['update-desktop-database', str(args.data_dir / 'applications')],

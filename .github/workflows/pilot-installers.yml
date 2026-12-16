@@ -1,5 +1,14 @@
 name: Pilot installers
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      application:
+        description: Application to package
+        type: choice
+        default: agent-desk
+        options:
+          - agent-desk
+          - agentrance-ide
 
 permissions:
   contents: read
@@ -61,15 +70,16 @@ jobs:
           rustup default stable
       - run: npm ci
       - run: npm test
+        if: inputs.application == 'agent-desk'
       - name: Build pilot packages
         shell: bash
         env:
           BUNDLE_CONFIG: ${{ matrix.config }}
-        run: npm run tauri build -- --ci --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --config "$BUNDLE_CONFIG" -- --locked
+        run: npm run tauri --workspace "${{ inputs.application }}" -- build --ci --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --config "$BUNDLE_CONFIG" -- --locked
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
-          name: Agentrance-${{ matrix.artifact }}
+          name: ${{ inputs.application == 'agent-desk' && 'Agentrance' || 'Agentrance-IDE' }}-${{ matrix.artifact }}
           path: ${{ matrix.files }}
           if-no-files-found: error
           retention-days: 14

@@ -31,7 +31,7 @@ webview provider settings once; Development starts with separate defaults.
 npm run tauri build
 ```
 
-Use Tauri's native bundles under `src-tauri/target/release/bundle` on the target
+Use Tauri's native bundles under `target/release/bundle` on the target
 OS. Standard ICO/ICNS/PNG assets remain configured. Native installation, platform
 signing and runtime prerequisites still apply. Windows/macOS packaging has not
 been validated on this Linux machine; no Linux desktop integration is used by
@@ -45,7 +45,7 @@ with the embedded frontend (not a debug binary that depends on Vite):
 
 ```sh
 npm run build
-cargo build --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
+cargo build --release --features custom-protocol --manifest-path apps/agentrance/src-tauri/Cargo.toml
 python3 scripts/install-local.py
 python3 scripts/install-local.py --install
 ```

@@ -12,6 +12,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 name = "agent-desk"
 version = "0.1.0"
 dependencies = [
+ "agentrance-acp",
  "arboard",
  "base64 0.22.1",
  "dunce",
@@ -34,6 +35,21 @@ dependencies = [
  "walkdir",
  "webkit2gtk",
  "zip",
+]
+
+[[package]]
+name = "agentrance-acp"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "agentrance-ide"
+version = "0.1.0"
+dependencies = [
+ "tauri",
+ "tauri-build",
 ]
 
 [[package]]

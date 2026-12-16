@@ -149,6 +149,7 @@ export function SessionPane({session:s, onPermission, onCancel, onResume, resume
     {bookmarkError&&<p className="error">{bookmarkError}</p>}
     {finding&&<FindBar label="Find in conversation" find={find} inputRef={findInput} onClose={()=>{setFinding(false);findButton.current?.focus()}}/>}
     <div className="messages" ref={scroll.body} onScroll={()=>{scroll.onScroll();markLatestSeen()}}><div ref={scroll.content}>{turns.map((turn,index)=>{
+      if(turn.modelChange)return <p className="muted" key={turn.key}>Model changed from {turn.modelChange.from} to {turn.modelChange.to}.</p>;
       const bookmark=bookmarksReady&&<TurnBookmark note={bookmarks.get(turn.key)} onChange={note=>void changeBookmark(turn.key,note)}/>;
       const answerHeading=<div className="message-heading"><label>{s.provider}</label><div className="message-actions">
         {turn.question===null&&bookmark}

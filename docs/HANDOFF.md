@@ -76,8 +76,8 @@ Checks:
 ```sh
 npm test
 npm run build
-cargo check --offline --manifest-path src-tauri/Cargo.toml
-cargo test --offline --manifest-path src-tauri/Cargo.toml
+cargo check --offline --manifest-path apps/agentrance/src-tauri/Cargo.toml
+cargo test --offline --manifest-path apps/agentrance/src-tauri/Cargo.toml
 python3 tests/desktop_test.py
 python3 tests/install_local_test.py
 ```

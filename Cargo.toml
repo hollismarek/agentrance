@@ -1,0 +1,7 @@
+[workspace]
+members = [
+    "apps/agentrance/src-tauri",
+    "apps/agentrance-ide/src-tauri",
+    "crates/agentrance-acp",
+]
+resolver = "2"

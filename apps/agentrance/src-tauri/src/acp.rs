@@ -685,7 +685,7 @@ impl Client {
         if notify { (self.emit)("disconnected", Value::Null); }
     }
     pub async fn restore(&self, init: &Value, remote: &str, cwd: &str) -> Result<(), String> {
-        let method = crate::resume::method(init)?;
+        let method = agentrance_acp::resume::method(init)?;
         self.replaying
             .store(method == "session/load", Ordering::SeqCst);
         let result = self

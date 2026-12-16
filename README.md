@@ -149,11 +149,17 @@ for details.
 
 ## Checks
 
+The repository contains two independently packageable Tauri applications.
+Agentrance lives in [apps/agentrance](apps/agentrance) and uses React.
+[Agentrance IDE](apps/agentrance-ide) is a Svelte shell with its own application
+identity and storage. Install dependencies once at the repository root.
+
 ```sh
 npm test
 npm run build
-cargo check --locked --manifest-path src-tauri/Cargo.toml
-cargo test --locked --manifest-path src-tauri/Cargo.toml
+npm run build --workspace agentrance-ide
+cargo check --locked --workspace
+cargo test --locked --workspace
 ```
 
 The Rust tests use fake providers in isolated processes. They detect `python3` or
@@ -176,9 +182,13 @@ Build native bundles on the target operating system:
 
 ```sh
 npm run tauri build
+npm run tauri --workspace agentrance-ide -- build
 ```
 
-Outputs are placed under `src-tauri/target/release/bundle`. macOS/Windows signing,
+Use `npm run tauri --workspace agentrance-ide -- dev` to start the IDE
+development shell on port 5174. Agentrance uses port 5173.
+
+Outputs are placed under `target/release/bundle`. macOS/Windows signing,
 packaging, and installation remain work in progress; a successful build alone
 is not native validation. See [release and rollback instructions](scripts/README.md)
 for the optional Linux immutable-snapshot installer.

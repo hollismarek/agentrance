@@ -9,7 +9,6 @@ mod workspace;
 mod acp;
 mod agents;
 mod clipboard;
-mod resume;
 mod storage;
 mod event_delivery;
 mod desktop_attention;
@@ -179,6 +178,12 @@ fn startup_directory() -> Result<String, String> {
     } else {
         &cwd
     };
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let project = if project == app {
+        app.ancestors().nth(2).unwrap_or(project)
+    } else {
+        project
+    };
     Ok(project.to_string_lossy().into_owned())
 }
 #[tauri::command]
@@ -304,17 +309,44 @@ async fn resume_session(
         let db = state.db.lock().map_err(|e| e.to_string())?;
         storage::save_agent_preferences(&db, &id, &preferences).map_err(|e| e.to_string())?;
     }
-    let client = acp::Client::start(app.clone(), id.clone(), &provider).await?;
+    let resume_warning = Arc::new(Mutex::new(ResumeModelWarning::default()));
+    let pending_warning = resume_warning.clone();
+    let event_app = app.clone();
+    let event_id = id.clone();
+    let saved_model = preferences.model.clone();
+    let client = acp::Client::start_transport(&provider, Arc::new(move |kind, data| {
+        if let ("delta", Some(model), Some(text)) = (kind, saved_model.as_deref(), data.as_str()) {
+            if let Ok(mut pending) = pending_warning.lock() {
+                if pending.push(text, model) {
+                    return;
+                }
+                if !pending.text.is_empty() {
+                    event(&event_app, &event_id, "delta", json!(std::mem::take(&mut pending.text)));
+                }
+            }
+        }
+        event(&event_app, &event_id, kind, data);
+    })).await?;
     let init=client.initialize().await?;
     *client.prompt_caps.lock().map_err(|e|e.to_string())?=init["agentCapabilities"]["promptCapabilities"].clone();
     if init["protocolVersion"] != 1 {
         return Err("Provider did not negotiate ACP v1".into());
     }
-    client
-        .restore(&init, &remote, &provider.cwd)
-        .await
-        .map_err(|e| format!("Could not continue this conversation: {e}"))?;
-    let selection_warnings = client.restore_preferences(&preferences).await;
+    if let Ok(mut pending) = resume_warning.lock() {
+        pending.active = true;
+    }
+    let restored = client.restore(&init, &remote, &provider.cwd).await;
+    let selection_warnings = if restored.is_ok() { client.restore_preferences(&preferences).await } else { Vec::new() };
+    let snapshot = client.agent_snapshot();
+    let confirmed = snapshot.as_ref().ok().and_then(|state| state["model"]["current"].as_str());
+    if let Ok(mut pending) = resume_warning.lock() {
+        let restored_model = restored.is_ok() && confirmed.is_some() && confirmed == preferences.model.as_deref();
+        if let Some(warning) = pending.finish(preferences.model.as_deref(), restored_model) {
+            event(&app, &id, "delta", json!(warning));
+        }
+    }
+    restored.map_err(|e| format!("Could not continue this conversation: {e}"))?;
+    record_model_change(&app, &id, preferences.model.as_deref(), confirmed);
     state
         .db
         .lock()
@@ -324,7 +356,7 @@ async fn resume_session(
             params![provider.id, id],
         )
         .map_err(|e| e.to_string())?;
-    let agent_state = client.agent_snapshot()?;
+    let agent_state = snapshot?;
     event(&app, &id, "connection_started", client.recorded_handshake(init));
     event(&app, &id, "agent_state", agent_state);
     client.enable_live_selections();
@@ -368,7 +400,8 @@ async fn set_model(app: tauri::AppHandle, id: String, model_id: String) -> Resul
         .get(&id)
         .cloned()
         .ok_or("Continue this conversation before choosing a model")?;
-    client.set_model(&model_id).await?;
+    let before = client.agent_snapshot()?;
+    let after = client.set_model(&model_id).await?;
     if !app
         .state::<AppState>()
         .clients
@@ -379,6 +412,7 @@ async fn set_model(app: tauri::AppHandle, id: String, model_id: String) -> Resul
     {
         return Err("The conversation connection closed during the model switch".into());
     }
+    record_model_change(&app, &id, before["model"]["current"].as_str(), after["model"]["current"].as_str());
     Ok(())
 }
 #[tauri::command]
@@ -612,9 +646,126 @@ fn messages(app: tauri::AppHandle, id: String) -> Result<Value, String> {
     let db = state.db.lock().map_err(|e| e.to_string())?;
     storage::messages(&db, &id).map_err(|e| e.to_string())
 }
+#[cfg(target_os = "linux")]
+fn guard_linux_launch(identifier: &str) -> Result<std::fs::File, String> {
+    use gtk::{gio, glib::{self, variant::ToVariant}};
+    let path = glib::user_runtime_dir().join(format!("{identifier}.launch.lock"));
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true)
+        .open(&path).map_err(|e| format!("could not open launch lock {}: {e}", path.display()))?;
+    lock.try_lock().map_err(|e| format!("could not acquire launch lock {}: {e}", path.display()))?;
+
+    // Older builds do not take the lock, but may already own the GTK app ID.
+    if let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
+        let owner = bus.call_sync(
+            Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", "org.freedesktop.DBus",
+            "NameHasOwner", Some(&(identifier,).to_variant()), None,
+            gio::DBusCallFlags::NONE, 1000, gio::Cancellable::NONE,
+        );
+        if owner.ok().and_then(|reply| reply.get::<(bool,)>()) == Some((true,)) {
+            return Err("an instance already owns this GTK application ID".into());
+        }
+    }
+    Ok(lock)
+}
+
+#[derive(Default)]
+struct ResumeModelWarning {
+    active: bool,
+    text: String,
+}
+
+impl ResumeModelWarning {
+    fn push(&mut self, text: &str, saved: &str) -> bool {
+        if !self.active || self.text.len().saturating_add(text.len()) > 1024 {
+            return false;
+        }
+        let candidate = format!("{}{text}", self.text);
+        if resume_warning_matches(&candidate, saved, false) {
+            self.text = candidate;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn finish(&mut self, saved: Option<&str>, restored: bool) -> Option<String> {
+        self.active = false;
+        let text = std::mem::take(&mut self.text);
+        if text.is_empty() || restored && saved.is_some_and(|saved| resume_warning_matches(&text, saved, true)) {
+            None
+        } else {
+            Some(text)
+        }
+    }
+}
+
+fn resume_warning_matches(text: &str, saved: &str, complete: bool) -> bool {
+    let prefix = format!("Warning: This session was recorded with model `{saved}` but is resuming with `");
+    let suffix = format!(". Consider switching back to `{saved}` as it may affect Codex performance.");
+    let text = text.trim();
+    if !complete && prefix.starts_with(text) {
+        return true;
+    }
+    let Some(rest) = text.strip_prefix(&prefix) else { return false };
+    match rest.split_once('`') {
+        Some((model, tail)) => !model.is_empty() && !model.contains(char::is_whitespace)
+            && if complete { tail == suffix } else { suffix.starts_with(tail) },
+        None => !complete && !rest.contains(char::is_whitespace),
+    }
+}
+
+fn record_model_change(app: &tauri::AppHandle, id: &str, from: Option<&str>, to: Option<&str>) {
+    if let (Some(from), Some(to)) = (from, to) {
+        if from != to {
+            event(app, id, "model_changed", json!({"from":from,"to":to}));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn recognizes_only_the_codex_resume_warning_for_the_saved_model() {
+    let warning = "Warning: This session was recorded with model `gpt-6.2-sol` but is resuming with `gpt-6.3-astra`. Consider switching back to `gpt-6.2-sol` as it may affect Codex performance.\n\n";
+    assert!(resume_warning_matches(warning, "gpt-6.2-sol", true));
+    assert!(!resume_warning_matches(warning, "gpt-6.3-astra", true));
+    assert!(!resume_warning_matches(&format!("{warning}Unrelated provider output"), "gpt-6.2-sol", true));
+}
+
+#[cfg(test)]
+#[test]
+fn split_resume_warning_is_suppressed_only_after_model_confirmation() {
+    let model = "gpt-6.2-sol";
+    let chunks = [
+        "Warn",
+        "ing: This session was recorded with model `gpt-6.2-sol` but is resuming with `gpt-6.",
+        "3-astra`. Consider switching back ",
+        "to `gpt-6.2-sol` as it may affect Codex performance.\n\n",
+    ];
+    for restored in [false, true] {
+        let mut warning = ResumeModelWarning { active: true, ..Default::default() };
+        for chunk in chunks {
+            assert!(warning.push(chunk, model));
+        }
+        assert_eq!(warning.finish(Some(model), restored), (!restored).then(|| chunks.concat()));
+        assert!(!warning.push(chunks[0], model));
+    }
+    let mut partial = ResumeModelWarning { active: true, ..Default::default() };
+    assert!(partial.push(chunks[0], model));
+    assert!(!partial.push(" unrelated text", model));
+    assert_eq!(partial.finish(Some(model), true).as_deref(), Some(chunks[0]));
+}
+
 fn main() {
     let mut context = tauri::generate_context!();
     channel::configure(context.config_mut(), cfg!(debug_assertions));
+    #[cfg(target_os = "linux")]
+    let _launch_lock = match guard_linux_launch(&context.config().identifier) {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("Agentrance launch stopped (pid {}, app {}): {error}", std::process::id(), context.config().identifier);
+            std::process::exit(1);
+        }
+    };
     #[cfg(debug_assertions)]
     context.set_default_window_icon(Some(tauri::include_image!("icons/dev/icon.png")));
     // GTK3's Wayland backend derives xdg_toplevel.app_id from the program
@@ -622,6 +773,8 @@ fn main() {
     // before Tauri initializes GTK or creates a window.
     #[cfg(target_os = "linux")]
     gtk::glib::set_prgname(Some(context.config().identifier.as_str()));
+    #[cfg(target_os = "linux")]
+    eprintln!("Agentrance starting (pid {}, app {})", std::process::id(), context.config().identifier);
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init());
