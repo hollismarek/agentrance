@@ -706,11 +706,12 @@ test('large and token-dense source stays in plain text',()=>{
 test('project files browse one directory and open a file in the shared viewer',async()=>{
  const root=createRoot(document.getElementById('root'));
  const calls=[];
+ let markdownTitle='Notes';
  globalThis.__projectTest.invoke=async(command,args)=>{
   calls.push([command,args]);
   if(command==='read_project_file'){
    if(args.file.endsWith('.icns'))return {kind:'image',src:'data:image/png;base64,cHJldmlldw=='};
-   return {kind:'text',text:args.file.endsWith('.md')?'# Notes\n\n![diagram](https://example.invalid/diagram.png)\n\n<script>bad()</script>':'fn example() {}'};
+   return {kind:'text',text:args.file.endsWith('.md')?`# ${markdownTitle}\n\n**hello** *brave* \`world\`\n\n![diagram](https://example.invalid/diagram.png)\n\n<script>bad()</script>`:'fn example() {}'};
   }
   if(command==='open_project_terminal')return;
   assert.equal(command,'list_project_directory');
@@ -761,6 +762,17 @@ test('project files browse one directory and open a file in the shared viewer',a
   const preview=document.querySelector('.project-markdown-preview');
   assert.equal(preview.querySelector('h1').textContent,'Notes');
   assert.equal(preview.querySelector('img,script'),null);
+  await click('Find in file');
+  await type(document.querySelector('input[type=search]'),'notes');
+  assert.equal(preview.querySelector('[data-find-active]').textContent,'Notes');
+  await type(document.querySelector('input[type=search]'),'hello brave world');
+  assert.equal(preview.querySelector('[data-find-active]').textContent,'hello brave world');
+  await click('Close find');
+  assert.equal(document.querySelector('.project-file-text'),null);
+  markdownTitle='Updated notes';
+  await click('Refresh file');
+  assert.deepEqual(calls.at(-1),['read_project_file',{project:'/project',file:'src/readme.md'}]);
+  assert.equal(preview.querySelector('h1').textContent,'Updated notes');
   await click('Full screen');
   assert.ok(document.querySelector('.project-file-view[data-expanded] .project-markdown-preview'));
   const first=document.querySelector('.project-file-actions button');
@@ -774,7 +786,7 @@ test('project files browse one directory and open a file in the shared viewer',a
   await tab(first,true);
   assert.equal(document.activeElement,last);
   await click('Show source');
-  assert.match(document.querySelector('.project-file-view[data-expanded] .project-file-text').textContent,/# Notes/);
+  assert.match(document.querySelector('.project-file-view[data-expanded] .project-file-text').textContent,/# Updated notes/);
   await click('Exit full screen');
   await click('Close file');
   assert.equal(document.querySelector('.project-browser button[aria-label="Open project"]'),null);
@@ -789,6 +801,30 @@ test('project files browse one directory and open a file in the shared viewer',a
   const toggle=document.querySelector('input[type="checkbox"]');
   await act(async()=>toggle.click());
   assert.deepEqual(calls.at(-1),['list_project_directory',{project:'/project',directory:'',showHidden:true}]);
+ }finally{await act(async()=>root.unmount())}
+});
+
+test('the Project files viewer keeps Markdown preview when remounted',async()=>{
+ const root=createRoot(document.getElementById('root'));
+ const project='/project';
+ let state={project,showHidden:false,request:{project,directory:'',showHidden:false},
+  file:{path:'README.md',line:1},fileScroll:{}};
+ globalThis.__projectTest.invoke=async command=>{
+  if(command==='read_project_file')return {kind:'text',text:'# Notes'};
+  assert.equal(command,'list_project_directory');
+  return {project,partial:false,entries:[]};
+ };
+ const render=()=>root.render(React.createElement(module.exports.ProjectBrowserDialog,{
+  initialProject:project,projects:[],embedded:true,onClose(){},
+  view:{state,onChange(value){state=value}},
+ }));
+ try{
+  await act(async()=>render());
+  await act(async()=>document.querySelector('[aria-label="Preview Markdown"]').click());
+  assert.equal(state.fileScroll.preview,true);
+  await act(async()=>root.render(null));
+  await act(async()=>render());
+  assert.equal(document.querySelector('.project-markdown-preview h1').textContent,'Notes');
  }finally{await act(async()=>root.unmount())}
 });
 

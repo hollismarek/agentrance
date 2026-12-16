@@ -58,7 +58,7 @@ test('startup restores history and drafts without launching providers or saving 
  const fileTab='project-files:default';
  const layout={mode:'columns',groups:[['chat'],['deleted',fileTab],[],[]],selected:['chat',fileTab,null,null],focus:1};
  const fileView={project:'/project',showHidden:false,request:{project:'/project',directory:'src',showHidden:false},
-  file:{path:'src/main.ts',line:12},fileScroll:{top:150,left:5}};
+  file:{path:'src/README.md',line:12},fileScroll:{top:150,left:5,preview:true}};
  const snapshot={version:2,workspaces:{active:'default',entries:[{id:'default',name:'Workspace 1',project:'/project',layout}]},
   projectViews:{[fileTab]:fileView},drafts:{chat:{text:'unsent text',missingAttachments:['image.png']}},recentProjects:['/project']};
  const fixture={error:message=>errors.push(message),invoke:async(command,args)=>{

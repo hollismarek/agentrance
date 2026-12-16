@@ -76,24 +76,36 @@ def register_dev(root, data):
                            hidden=True, icon_dir=root / 'apps/agentrance/src-tauri/icons/dev')
 
 
+def register_ide_dev(root, data):
+    tauri = root / 'apps/agentrance-ide/src-tauri'
+    config = json.loads((tauri / 'tauri.conf.json').read_text())
+    return desktop.install(root, root / 'target/debug/agentrance-ide', data,
+                           config['identifier'] + '.dev', name=config['productName'] + ' Development',
+                           hidden=True, icon_dir=tauri / 'icons')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--install', action='store_true')
     action.add_argument('--rollback', action='store_true')
     action.add_argument('--register-dev', action='store_true')
+    action.add_argument('--register-ide-dev', action='store_true')
     parser.add_argument('--data-dir', type=Path, default=Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share'))
     parser.add_argument('--binary', type=Path, default=ROOT / 'target/release/agent-desk')
     args = parser.parse_args()
     if sys.platform != 'linux':
         parser.error('This helper installs Linux desktop entries. Use npm run tauri build and the native installer on Windows/macOS.')
-    if not (args.install or args.rollback or args.register_dev):
+    if not (args.install or args.rollback or args.register_dev or args.register_ide_dev):
         print('Stable snapshots:', args.data_dir / 'agent-desk/releases')
         print('Application entry:', args.data_dir / 'applications/local.agentdesk.app.desktop')
-        print('Run with --install to promote a release, --rollback to restore the previous one, or --register-dev for hidden DEV icon metadata.')
+        print('Run with --install to promote a release or --rollback to restore the previous one.')
+        print('Use --register-dev for Agentrance DEV icon metadata or --register-ide-dev for the IDE.')
         return
     if args.register_dev:
         print('Registered:', *register_dev(ROOT, args.data_dir), sep='\n')
+    elif args.register_ide_dev:
+        print('Registered:', *register_ide_dev(ROOT, args.data_dir), sep='\n')
     else:
         print('Stable application:', promote(ROOT, args.binary.resolve(), args.data_dir, args.rollback))
         if args.install and (ROOT / 'target/debug/agent-desk').is_file():

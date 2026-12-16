@@ -13,6 +13,10 @@ fn main() {
         }
     }
 
+    // GTK3 uses the program name for the Wayland window's app ID.
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    gtk::glib::set_prgname(Some(context.config().identifier.as_str()));
+
     tauri::Builder::default()
         .setup(|app| {
             std::fs::create_dir_all(app.path().app_data_dir()?)?;

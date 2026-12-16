@@ -48,6 +48,7 @@ dependencies = [
 name = "agentrance-ide"
 version = "0.1.0"
 dependencies = [
+ "gtk",
  "tauri",
  "tauri-build",
 ]

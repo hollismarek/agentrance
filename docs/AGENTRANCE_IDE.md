@@ -72,3 +72,8 @@ Run `npm run tauri --workspace agentrance-ide -- build` for the IDE installer
 and `npm run tauri build` for the Agentrance installer. See
 [HANDOFF.md](HANDOFF.md) for Agentrance development and
 [MILESTONES.md](MILESTONES.md) for its development history.
+
+On Linux with Wayland, run `python3 scripts/install-local.py --register-ide-dev`
+after the first IDE development build. This registers the hidden desktop entry
+and icon for `local.agentrance.ide.dev`. Restart the IDE development window
+after registering the entry. Run the command again if the icon changes.
