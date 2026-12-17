@@ -1,0 +1,52 @@
+:root {
+  color-scheme: light;
+  --surface-editor: #fff;
+  --surface-panel: #f2f4f7;
+  --surface-chrome: #e8ecf0;
+  --border: #cdd3da;
+  --text: #283441;
+  --text-secondary: #576474;
+  --selection: #d5e8eb;
+  --accent: #1f6d67;
+  --hover: #e3e9ef;
+  --button-surface: #d5e8eb;
+  --button-pressed: #bfd9dd;
+  --error: #a52c26;
+  --ui-font-size: 13px;
+  --control-gap: 4px;
+  --control-radius: 4px;
+  --menu-height: 26px;
+  --toolbar-height: 32px;
+  --toolbar-control-size: 26px;
+  --tree-row-height: 22px;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --surface-editor: #181c24;
+  --surface-panel: #202631;
+  --surface-chrome: #252c37;
+  --border: #343d49;
+  --text: #d5dce5;
+  --text-secondary: #909ba9;
+  --selection: #304451;
+  --accent: #70c7bb;
+  --hover: #303947;
+  --button-surface: #304451;
+  --button-pressed: #3b5566;
+  --error: #ffb9aa;
+}
+
+body {
+  margin: 0;
+  font: var(--ui-font-size) system-ui, sans-serif;
+  color: var(--text);
+  background: var(--surface-editor);
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+}

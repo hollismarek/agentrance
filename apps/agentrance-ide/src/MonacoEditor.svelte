@@ -1,6 +1,7 @@
 <script lang="ts">
+  import type { Theme } from './theme';
   import { onMount } from 'svelte';
-  import { editor, KeyCode, KeyMod, Uri } from 'monaco-editor';
+  import { editor, Uri } from 'monaco-editor';
   import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker';
   import CssWorker from 'monaco-editor/language/css/css.worker.js?worker';
   import HtmlWorker from 'monaco-editor/language/html/html.worker.js?worker';
@@ -21,12 +22,12 @@
     },
   });
 
-  let { path, initialText, readOnly, onChange, onSave }: {
+  let { path, initialText, readOnly, theme, onChange }: {
     path: string;
     initialText: string;
     readOnly: boolean;
+    theme: Theme;
     onChange: (text: string) => void;
-    onSave: () => void;
   } = $props();
 
   let container: HTMLDivElement;
@@ -36,7 +37,7 @@
     const model = editor.createModel(initialText, undefined, Uri.from({ scheme: 'project', path: '/' + path }));
     const view = editor.create(container, {
       model,
-      theme: 'vs-dark',
+      theme: theme === 'dark' ? 'vs-dark' : 'vs',
       automaticLayout: true,
       ariaLabel: 'Editor for ' + path,
       minimap: { enabled: false },
@@ -44,7 +45,6 @@
     });
     instance = view;
     const change = model.onDidChangeContent(() => onChange(model.getValue(undefined, true)));
-    view.addCommand(KeyMod.CtrlCmd | KeyCode.KeyS, () => onSave());
     view.focus();
 
     return () => {
@@ -55,6 +55,9 @@
   });
 
   $effect(() => instance?.updateOptions({ readOnly }));
+  $effect(() => {
+    if (instance) editor.setTheme(theme === 'dark' ? 'vs-dark' : 'vs');
+  });
 </script>
 
 <div class="editor" bind:this={container}></div>

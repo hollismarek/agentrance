@@ -1,14 +1,12 @@
 use crate::project::OpenProject;
 use agentrance_project::project_path;
 use std::{
-    fs::{self, File},
-    io::{Read, Write},
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-
-const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
 
 fn editable_path(root: &str, relative: &str) -> Result<PathBuf, String> {
     let (root, path) = project_path(root, relative)?;
@@ -19,25 +17,22 @@ fn editable_path(root: &str, relative: &str) -> Result<PathBuf, String> {
 }
 
 fn read_text(path: &Path) -> Result<String, String> {
-    let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| {
-            file.take((MAX_FILE_BYTES + 1) as u64)
-                .read_to_end(&mut bytes)
-        })
-        .map_err(|error| format!("Could not read the file: {error}"))?;
-    if bytes.len() > MAX_FILE_BYTES {
-        return Err("The editor supports files up to 4 MiB.".into());
-    }
-    if bytes.contains(&0) {
+    let text = fs::read_to_string(path).map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidData {
+            "The editor supports UTF-8 text files.".into()
+        } else {
+            format!("Could not read the file: {error}")
+        }
+    })?;
+    if text.contains('\0') {
         return Err("The editor supports UTF-8 text files.".into());
     }
-    String::from_utf8(bytes).map_err(|_| "The editor supports UTF-8 text files.".into())
+    Ok(text)
 }
 
 fn write_text(root: &str, relative: &str, original: &str, text: &str) -> Result<(), String> {
-    if text.len() > MAX_FILE_BYTES || text.contains('\0') {
-        return Err("The editor supports UTF-8 text files up to 4 MiB.".into());
+    if text.contains('\0') {
+        return Err("The editor supports UTF-8 text files.".into());
     }
 
     let path = editable_path(root, relative)?;
@@ -116,6 +111,19 @@ mod tests {
         write_text(root, "test.txt", "before\r\n", "after\r\n").unwrap();
         assert!(write_text(root, "test.txt", "before\r\n", "stale").is_err());
         assert_eq!(read_text(&file).unwrap(), "after\r\n");
+    }
+
+    #[test]
+    fn opens_and_saves_text_beyond_the_previous_four_mib_limit() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().to_str().unwrap();
+        let file = project.path().join("large.txt");
+        let original = "line\n".repeat(1_000_000);
+        fs::write(&file, &original).unwrap();
+        assert!(read_text(&file).unwrap() == original);
+        let edited = format!("{original}last line\n");
+        write_text(root, "large.txt", &original, &edited).unwrap();
+        assert!(read_text(&file).unwrap() == edited);
     }
 
     #[test]

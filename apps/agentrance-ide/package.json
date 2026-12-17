@@ -9,7 +9,10 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@lucide/svelte": "^1.94.0",
     "@tauri-apps/api": "^2",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "monaco-editor": "^0.58.0"
   },
   "devDependencies": {

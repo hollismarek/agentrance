@@ -2,6 +2,7 @@
 
 mod file;
 mod project;
+mod terminal;
 
 use tauri::Manager;
 
@@ -23,17 +24,28 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(project::OpenProject::default())
+        .manage(terminal::ProjectTerminal::default())
         .invoke_handler(tauri::generate_handler![
             project::open_project,
             project::list_project_folder,
             file::read_file,
             file::save_file,
-            file::confirm_discard
+            file::confirm_discard,
+            terminal::start_terminal,
+            terminal::write_terminal,
+            terminal::resize_terminal,
+            terminal::terminal_consumed,
+            terminal::stop_terminal
         ])
         .setup(|app| {
             std::fs::create_dir_all(app.path().app_data_dir()?)?;
             Ok(())
         })
-        .run(context)
-        .expect("failed to run Agentrance IDE");
+        .build(context)
+        .expect("failed to build Agentrance IDE")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<terminal::ProjectTerminal>().stop(None);
+            }
+        });
 }

@@ -14,6 +14,14 @@ the IDE to help develop and review its own code.
   toolbar or Ctrl+S (Cmd+S on macOS). Its stable identity is `local.agentrance.ide`, and its
   development identity is `local.agentrance.ide.dev`. Each resolves its own
   application data directory.
+- The terminal toolbar button opens a bottom panel and starts a shell in the
+  selected project if no session is active. Hiding the panel keeps the session
+  running. An active terminal stays in its original project when you switch
+  projects. Stop it before starting a terminal in the newly selected project.
+  The header shows the last directory reported by the shell and whether a
+  foreground command is running when shell integration is available. Bash
+  4.4 and newer get automatic integration on Unix. Other shells can report
+  directory and command status using standard terminal escape sequences.
 - `apps/agentrance` contains the independently installable React application.
   It retains its installed identity and existing history, provider settings,
   and workspace data. Use the installed Stable app for coding and review
@@ -39,6 +47,27 @@ the IDE to help develop and review its own code.
 Verify the workflow against a disposable project. Pay particular attention to
 project-root changes, unsaved edits, terminal and agent process cleanup, and
 the distinction between an agent's requested action and a user's approval.
+
+## Project scope and state ownership
+
+The first vertical slice uses one active project root, selected through the
+native picker. A remembered folder is a shortcut to open a project. Supporting
+multiple open roots requires a stable project ID on each document, terminal,
+and agent session. Changing the focused project must never redirect an open
+document's save or change the working directory of an existing process.
+
+Before supporting multiple document views or moving panels between docks,
+give each open document ownership of its Monaco model, dirty state, and undo
+history. A view owns its cursor and scroll position. Reattaching a view
+restores its position without recreating the model. Key documents by project
+identity and relative path so duplicate filenames remain distinct.
+
+Terminal and agent sessions own their processes and session state independently
+of the layout. Hiding or relocating a view preserves active work. Closing a
+view and terminating its session are separate actions. Persist layout
+independently so restoring placements never silently restarts a process.
+
+See [AGENTRANCE_IDE_ROADMAP.md](AGENTRANCE_IDE_ROADMAP.md) for implementation order.
 
 ## Independent agent review
 
