@@ -30,7 +30,7 @@ export function useSessions(onError: (message:string|string[]) => void, timeoutM
   const listenersReady = useRef<Promise<unknown>>(Promise.resolve());
   const refresh = useCallback(() => invoke<SavedSession[]>('history').then(rows => {
     const current=rows.filter(s => !deleted.current.has(s.id));
-    setPast(current);
+    setPast(current.filter(s=>s.keepInHistory!==false));
     setSessions(all => all.map(s => {const metadata=current.find(row => row.id===s.id);return metadata?{...s,...metadata}:s}));
   }).catch(e => onError(String(e))),[onError]);
   useEffect(() => {
@@ -184,10 +184,10 @@ export function useSessions(onError: (message:string|string[]) => void, timeoutM
     if(errors.length)onError([...errors]);
     await send(available,question,attachments,labels,errors);
   }
-  async function restore(ids:string[]):Promise<string[]> {
+  async function restore(ids:string[],draftIds:string[]=[]):Promise<string[]> {
     if(!ids.length)return [];
     const history=await invoke<SavedSession[]>('history');
-    const rows=history.filter(s=>ids.includes(s.id)&&!deleted.current.has(s.id));
+    const rows=history.filter(s=>ids.includes(s.id)&&(s.keepInHistory!==false||draftIds.includes(s.id))&&!deleted.current.has(s.id));
     const restored=await Promise.all(rows.map(async saved=>({...saved,
       items:await invoke<ActivityEvent[]>('messages',{id:saved.id}),busy:false,live:false})));
     setSessions(all=>[...all,...restored.filter(s=>!deleted.current.has(s.id)&&!all.some(existing=>existing.id===s.id))]);

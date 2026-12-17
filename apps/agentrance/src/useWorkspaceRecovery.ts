@@ -6,7 +6,7 @@ import type {Workspaces,workspacesReducer} from './namedWorkspaces';
 import type {Drafts} from './drafts';
 
 export function useWorkspaceRecovery(workspaces:Workspaces,drafts:Drafts,dispatch:Dispatch<Parameters<typeof workspacesReducer>[1]>,
- setDrafts:Dispatch<SetStateAction<Drafts>>,restore:(ids:string[])=>Promise<string[]>,onError:(message:string)=>void,
+ setDrafts:Dispatch<SetStateAction<Drafts>>,restore:(ids:string[],draftIds:string[])=>Promise<string[]>,onError:(message:string)=>void,
  projectViews:RefObject<ProjectViews>,projectViewsVersion:number){
  const [ready,setReady]=useState(false),[writable,setWritable]=useState(false);
  const [recentProjects,setRecentProjects]=useState<string[]>([]);
@@ -40,7 +40,8 @@ export function useWorkspaceRecovery(workspaces:Workspaces,drafts:Drafts,dispatc
   void (async()=>{
    try{
     const saved=parseRecovery(await invoke<string|null>('load_workspace'));
-    const ids=await restore(workspaceSessions(saved.workspaces));
+    const draftIds=Object.keys(saved.drafts).filter(id=>saved.drafts[id]?.text||saved.drafts[id]?.missingAttachments?.length);
+    const ids=await restore(workspaceSessions(saved.workspaces),draftIds);
     if(!active)return;
     const recovered=retainRecovery(saved,ids);
     projectViews.current=recovered.projectViews;

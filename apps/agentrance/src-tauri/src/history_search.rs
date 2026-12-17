@@ -41,7 +41,7 @@ fn search_history(db: &Connection, query: &str) -> rusqlite::Result<SearchResult
     let history = storage::history(db)?;
     let mut events = db.prepare("SELECT kind,data,rowid FROM events WHERE session=?1 AND kind IN ('user','delta','error','done','disconnected','session_closed','connection_started') ORDER BY rowid")?;
     let mut hits = Vec::new();
-    for session in history.as_array().into_iter().flatten() {
+    for session in history.as_array().into_iter().flatten().filter(|session| session["keepInHistory"] == true) {
         let mut rows = events.query([session["id"].as_str().unwrap_or_default()])?;
         let mut answer = String::new();
         let mut anchor = None;

@@ -182,18 +182,20 @@ pub fn history(db: &Connection) -> rusqlite::Result<Value> {
     let mut q = db.prepare(
         "SELECT id,provider,cwd,provider_id,remote_id,title,tab_color,
       (SELECT data FROM events WHERE session=s.id AND kind='user' ORDER BY rowid LIMIT 1),
-      (SELECT MAX(at) FROM events WHERE session=s.id AND kind NOT IN ('session_closed','slash_commands')) AS updated_at
+      (SELECT MAX(at) FROM events WHERE session=s.id AND kind NOT IN ('session_closed','slash_commands')) AS updated_at,
+      EXISTS(SELECT 1 FROM events WHERE session=s.id AND kind IN ('delta','tool','compaction')) AS has_agent_activity
       FROM sessions s ORDER BY COALESCE(updated_at,0) DESC,s.rowid DESC",
     )?;
     let rows=q.query_map([],|r|{
         let custom:Option<String>=r.get(5)?;
         let tab_color:Option<String>=r.get(6)?;
         let first:Option<String>=r.get(7)?;
-        let prompt=first.and_then(|raw|serde_json::from_str::<Value>(&raw).ok()).and_then(|v|prompt_display(&v).map(|text| text.into_owned())).unwrap_or_default();
+        let prompt=first.as_deref().and_then(|raw|serde_json::from_str::<Value>(raw).ok()).and_then(|v|prompt_display(&v).map(|text| text.into_owned())).unwrap_or_default();
+        let keep_in_history=first.is_some()||custom.is_some()||r.get::<_,bool>(9)?;
         let title=custom.unwrap_or_else(||{let line=one_line(&prompt,88);if line.is_empty(){"New conversation".into()}else{line}});
         Ok(json!({"id":r.get::<_,String>(0)?,"provider":r.get::<_,String>(1)?,"cwd":r.get::<_,String>(2)?,
             "providerId":r.get::<_,Option<String>>(3)?,"canResume":r.get::<_,Option<String>>(4)?.is_some(),
-            "title":title,"tabColor":tab_color,"updatedAt":r.get::<_,Option<i64>>(8)?}))
+            "title":title,"keepInHistory":keep_in_history,"tabColor":tab_color,"updatedAt":r.get::<_,Option<i64>>(8)?}))
     })?;
     Ok(Value::Array(rows.collect::<Result<Vec<_>, _>>()?))
 }
@@ -387,11 +389,30 @@ mod tests {
         append(&db,"empty","session_closed",&Value::Null,400).unwrap();
         let rows=history(&db).unwrap();
         assert_eq!(rows[0]["id"],"newer");assert_eq!(rows[1]["id"],"older");
+        assert_eq!(rows[0]["keepInHistory"],true);assert_eq!(rows[2]["keepInHistory"],false);
         assert_eq!(rows[1]["updatedAt"],120);assert!(rows[2]["updatedAt"].is_null());
         let replay=messages(&db,"older").unwrap();
         assert_eq!(replay.as_array().unwrap().last().unwrap()["kind"],"session_closed");
         append(&db,"older","user",&json!("Actual follow-up"),500).unwrap();
         assert_eq!(history(&db).unwrap()[0]["id"],"older");
+    }
+    #[test]
+    fn history_keeps_agent_activity_without_a_user_prompt_or_title() {
+        let db = Connection::open_in_memory().unwrap();
+        initialize(&db).unwrap();
+        for (id, kind, data) in [
+            ("reply", "delta", json!("Imported answer")),
+            ("tool", "tool", json!({"title":"Read file"})),
+            ("summary", "compaction", json!({"summary":"Imported context"})),
+            ("empty", "connection_started", json!({"protocolVersion":1})),
+        ] {
+            db.execute("INSERT INTO sessions(id,provider,cwd) VALUES(?1,'Test','/tmp')", [id]).unwrap();
+            append(&db, id, kind, &data, 100).unwrap();
+        }
+        let rows = history(&db).unwrap();
+        for row in rows.as_array().unwrap() {
+            assert_eq!(row["keepInHistory"], row["id"] != "empty", "{}", row["id"]);
+        }
     }
     #[test]
     fn tab_color_is_persisted_and_validated_per_conversation() {
