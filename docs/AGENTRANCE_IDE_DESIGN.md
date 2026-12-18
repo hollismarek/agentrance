@@ -26,6 +26,9 @@ Apply the resolved theme to the entire application: menus, toolbars, docks, tabs
 
 Use shared semantic CSS tokens rather than hardcoded colors in individual components. Map Monaco and terminal themes to the same resolved appearance. The following palette is a proposed starting point; validate contrast before treating it as final.
 
+Choose content surfaces by component role. Agent conversations use the same
+content background as the editor wherever they are docked.
+
 | Semantic role | Dark | Light |
 |---|---|---|
 | Editor surface | `#181C24` | `#FFFFFF` |

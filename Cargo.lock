@@ -42,20 +42,31 @@ dependencies = [
 name = "agentrance-acp"
 version = "0.1.0"
 dependencies = [
+ "agentrance-project",
+ "dunce",
+ "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
 name = "agentrance-ide"
 version = "0.1.0"
 dependencies = [
+ "agentrance-acp",
  "agentrance-project",
  "gtk",
+ "open",
  "portable-pty",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tempfile",
+ "tokio",
+ "url",
 ]
 
 [[package]]

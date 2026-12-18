@@ -2,8 +2,10 @@
   import { invoke } from '@tauri-apps/api/core';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { onMount } from 'svelte';
-  import { FolderClosed, FolderOpen, Save, Terminal as TerminalIcon } from '@lucide/svelte';
+  import { FolderClosed, FolderOpen, PanelLeft, Save, Terminal as TerminalIcon, MessagesSquare, X } from '@lucide/svelte';
 
+  import { parseProviders, type Provider } from '@agentrance/providers';
+  import ProviderSettings from './ProviderSettings.svelte';
   import { fileIcon } from './fileIcon';
   import { appearanceKey, readAppearance, resolveTheme, type Appearance } from './theme';
 
@@ -21,6 +23,18 @@
     systemAppearance.addEventListener('change', update);
     update();
     return () => systemAppearance.removeEventListener('change', update);
+  });
+
+  const narrowLayout = window.matchMedia('(max-width: 700px)');
+  let narrow = $state(narrowLayout.matches);
+  onMount(() => {
+    const update = () => {
+      narrow = narrowLayout.matches;
+      if (narrow) explorerVisible = false;
+    };
+    narrowLayout.addEventListener('change', update);
+    update();
+    return () => narrowLayout.removeEventListener('change', update);
   });
 
   function setAppearance(value: Appearance) {
@@ -44,8 +58,12 @@
 
   type OpenFile = { path: string; initialText: string; savedText: string; text: string };
   let MonacoEditor = $state.raw<typeof import('./MonacoEditor.svelte').default>();
-  let file = $state<OpenFile | null>(null);
+  let openFiles = $state<OpenFile[]>([]);
+  let file = $derived(openFiles.find((entry) => entry.path === activePath) ?? null);
+  let activePath = $state('');
   let dirty = $derived(file !== null && file.text !== file.savedText);
+  let explorerVisible = $state(true);
+  let closingPaths = $state(new Set<string>());
 
   const mac = navigator.platform.startsWith('Mac');
   const modifier = mac ? 'Cmd' : 'Ctrl';
@@ -61,13 +79,109 @@
   ];
   let fileMenuOpen = $state(false);
   let fileMenuButton: HTMLElement;
+  let viewMenuOpen = $state(false);
+  let viewMenuButton: HTMLElement;
   let toolsMenuOpen = $state(false);
   let toolsMenuButton: HTMLElement;
   let settingsDialog: HTMLDialogElement;
+  let settingsOpen = $state(false);
+
+  let providers = $state<Provider[]>([]);
+  let timeout = $state(30);
+  let providerError = $state('');
+  let AgentPanel = $state.raw<typeof import('./AgentPanel.svelte').default>();
+  let agentVisible = $state(false);
+  let pendingPermissions = $state(0);
+  let loadingAgent = $state(false);
+
+  onMount(() => {
+    try {
+      const saved = Number(localStorage.getItem('agentrance-ide.response-timeout'));
+      if (Number.isInteger(saved) && saved >= 1 && saved <= 1440) timeout = saved;
+    } catch {
+      // Use the session default.
+    }
+    void invoke<string | null>('load_ide_providers').then((raw) => {
+      if (raw) providers = parseProviders(raw, false);
+    }).catch((reason) => { providerError = String(reason); });
+  });
+
+  function saveProviders(values: Provider[], minutes: number) {
+    providers = values;
+    timeout = minutes;
+    providerError = '';
+    try { localStorage.setItem('agentrance-ide.response-timeout', String(minutes)); }
+    catch { /* Keep the timeout for this window. */ }
+  }
+
+  async function toggleAgent() {
+    if (!listing || loadingAgent) return;
+    if (AgentPanel) {
+      agentVisible = !agentVisible;
+      return;
+    }
+    loadingAgent = true;
+    try {
+      AgentPanel = (await import('./AgentPanel.svelte')).default;
+      agentVisible = true;
+    } catch (reason) {
+      error = String(reason);
+    } finally {
+      loadingAgent = false;
+    }
+  }
 
   function openSettings() {
     toolsMenuOpen = false;
     settingsDialog.showModal();
+    settingsOpen = true;
+  }
+
+  function toggleExplorer() {
+    viewMenuOpen = false;
+    explorerVisible = !explorerVisible;
+  }
+
+  async function closeFile(path: string) {
+    if (busy) return;
+    const entry = openFiles.find((item) => item.path === path);
+    if (!entry || closingPaths.has(path)) return;
+    closingPaths = new Set(closingPaths).add(path);
+    busy = true;
+    error = '';
+    try {
+      if (entry.text !== entry.savedText && !(await invoke<boolean>('confirm_discard'))) return;
+      const index = openFiles.findIndex((item) => item.path === path);
+      if (index < 0) return;
+      openFiles.splice(index, 1);
+      if (activePath === path) {
+        activePath = openFiles[Math.min(index, openFiles.length - 1)]?.path ?? '';
+      }
+    } catch (reason) {
+      error = String(reason);
+    } finally {
+      const remaining = new Set(closingPaths);
+      remaining.delete(path);
+      closingPaths = remaining;
+      busy = false;
+    }
+  }
+
+  function handleTabKey(event: KeyboardEvent, path: string) {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const index = openFiles.findIndex((entry) => entry.path === path);
+    if (index < 0) return;
+    let next = index;
+    if (event.key === 'ArrowLeft') next = (index - 1 + openFiles.length) % openFiles.length;
+    if (event.key === 'ArrowRight') next = (index + 1) % openFiles.length;
+    if (event.key === 'Home') next = 0;
+    if (event.key === 'End') next = openFiles.length - 1;
+    activePath = openFiles[next].path;
+    requestAnimationFrame(() => {
+      const tabs = document.querySelectorAll<HTMLButtonElement>('.tab-select');
+      tabs[next]?.focus();
+    });
   }
 
   function runCommand(command: (typeof commands)[number]) {
@@ -81,10 +195,11 @@
 
   function handleShortcut(event: KeyboardEvent) {
     if (settingsDialog?.open) return;
-    if (event.key === 'Escape' && (fileMenuOpen || toolsMenuOpen)) {
+    if (event.key === 'Escape' && (fileMenuOpen || viewMenuOpen || toolsMenuOpen)) {
       event.preventDefault();
-      const summary = toolsMenuOpen ? toolsMenuButton : fileMenuButton;
+      const summary = toolsMenuOpen ? toolsMenuButton : viewMenuOpen ? viewMenuButton : fileMenuButton;
       fileMenuOpen = false;
+      viewMenuOpen = false;
       toolsMenuOpen = false;
       summary.focus();
       return;
@@ -120,7 +235,8 @@
   }
 
   function canDiscard() {
-    return dirty ? invoke<boolean>('confirm_discard') : Promise.resolve(true);
+    const hasDirtyFile = openFiles.some((entry) => entry.text !== entry.savedText);
+    return hasDirtyFile ? invoke<boolean>('confirm_discard') : Promise.resolve(true);
   }
 
   onMount(() => {
@@ -144,17 +260,21 @@
   });
 
   async function openFile(path: string) {
-    if (busy || file?.path === path) return;
+    if (busy) return;
+    if (openFiles.some((entry) => entry.path === path)) {
+      activePath = path;
+      return;
+    }
     busy = true;
     error = '';
     try {
-      if (!(await canDiscard())) return;
       const [text, Editor] = await Promise.all([
         invoke<string>('read_file', { path }),
         MonacoEditor ?? import('./MonacoEditor.svelte').then((module) => module.default),
       ]);
       MonacoEditor = Editor;
-      file = { path, initialText: text, savedText: text, text };
+      openFiles.push({ path, initialText: text, savedText: text, text });
+      activePath = path;
     } catch (reason) {
       error = String(reason);
     } finally {
@@ -186,7 +306,8 @@
       const result = await invoke<Listing | null>('open_project');
       if (result) {
         listing = result;
-        file = null;
+        openFiles = [];
+        activePath = '';
         folders = {};
         projectRevision++;
       }
@@ -274,6 +395,14 @@
         {/each}
       </div>
     </details>
+    <details name="application-menu" bind:open={viewMenuOpen} onfocusout={(event) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) viewMenuOpen = false;
+    }}>
+      <summary bind:this={viewMenuButton}>View</summary>
+      <div class="menu-items">
+        <button onclick={toggleExplorer}>{explorerVisible ? 'Hide Explorer' : 'Show Explorer'}</button>
+      </div>
+    </details>
     <details name="application-menu" bind:open={toolsMenuOpen} onfocusout={(event) => {
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) toolsMenuOpen = false;
     }}>
@@ -284,6 +413,11 @@
     </details>
   </nav>
   <div class="toolbar" role="group" aria-label="Workspace commands">
+    <button class="icon-button" aria-label={explorerVisible ? 'Hide Explorer' : 'Show Explorer'}
+      aria-pressed={explorerVisible} title={explorerVisible ? 'Hide Explorer' : 'Show Explorer'}
+      onclick={toggleExplorer}>
+      <PanelLeft size={16} aria-hidden="true" />
+    </button>
     {#each commands as command (command.id)}
       {@const Icon = command.icon}
       <button class="icon-button" disabled={!command.enabled()} aria-label={command.label}
@@ -296,13 +430,21 @@
       title="Toggle Terminal" disabled={!listing || loadingTerminal} onclick={toggleTerminal}>
       <TerminalIcon size={16} aria-hidden="true" />
     </button>
+    <button class="icon-button agent-toggle" aria-label={pendingPermissions
+      ? 'Agent Chat, ' + pendingPermissions + ' pending approvals' : 'Agent Chat'}
+      aria-pressed={agentVisible} title={listing ? 'Toggle Agent Chat' : 'Open a project to use Agent Chat'}
+      disabled={!listing || loadingAgent} onclick={toggleAgent}>
+      <MessagesSquare size={16} aria-hidden="true" />
+      {#if pendingPermissions}<span class="approval-count" aria-hidden="true">{pendingPermissions}</span>{/if}
+    </button>
   </div>
 </header>
 
-<main>
-  <aside aria-labelledby="explorer" aria-busy={busy}>
+{#if error}<p class="workspace-error" role="alert">{error}</p>{/if}
+
+<main class:narrow>
+  <aside aria-labelledby="explorer" aria-busy={busy} hidden={!explorerVisible}>
     <h2 id="explorer">Explorer</h2>
-    {#if error}<p class="error" role="alert">{error}</p>{/if}
     {#if listing}
       <p class="project" title={listing.project}>{listing.project.split(/[\\/]/).filter(Boolean).at(-1) ?? listing.project}</p>
       {#if listing.entries.length}
@@ -317,14 +459,37 @@
   </aside>
   <section class="workspace" aria-label="Editor">
     <div class="editor-area">
-      {#if file && MonacoEditor}
-        <div class="file-bar">
-          <span title={file.path}>{file.path}{dirty ? ' • Unsaved' : ''}</span>
+      {#if openFiles.length}
+        <div class="document-tabs" role="tablist" aria-label="Open files">
+          {#each openFiles as openFile (openFile.path)}
+            {@const Icon = fileIcon(openFile.path)}
+            <div class="document-tab" class:active={activePath === openFile.path}
+              role="presentation">
+              <button class="tab-select" role="tab" aria-selected={activePath === openFile.path}
+                tabindex={activePath === openFile.path ? 0 : -1}
+                title={openFile.path}
+                onkeydown={(event) => handleTabKey(event, openFile.path)}
+                onclick={() => { activePath = openFile.path; }}>
+                <Icon size={14} aria-hidden="true" />
+                <span>{openFile.path.split(/[\\/]/).at(-1)}</span>
+                {#if openFile.text !== openFile.savedText}<span class="dirty" aria-label="Unsaved">•</span>{/if}
+              </button>
+              <button class="tab-close" aria-label={'Close ' + openFile.path}
+                disabled={closingPaths.has(openFile.path)}
+                title={'Close ' + openFile.path} onclick={() => void closeFile(openFile.path)}>
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+          {/each}
         </div>
-        {#key file.path}
-          <MonacoEditor path={file.path} initialText={file.initialText} readOnly={busy} {theme}
-            onChange={(text) => { if (file) file.text = text; }} />
-        {/key}
+      {/if}
+      {#if file && MonacoEditor}
+        <MonacoEditor path={file.path} initialText={file.initialText} openPaths={openFiles.map((entry) => entry.path)}
+          readOnly={busy} {theme}
+          onChange={(changedPath, text) => {
+            const changedFile = openFiles.find((entry) => entry.path === changedPath);
+            if (changedFile) changedFile.text = text;
+          }} />
       {:else}
         <p class="empty">Select a file in Explorer to edit it.</p>
       {/if}
@@ -333,9 +498,17 @@
       <TerminalPanel project={listing?.project ?? null} visible={terminalVisible} {theme} />
     {/if}
   </section>
+  {#if AgentPanel}
+    <AgentPanel project={listing?.project ?? null} projectBusy={busy} {providers} {timeout}
+      visible={agentVisible} onSettings={openSettings}
+      onPending={(count) => { pendingPermissions = count; }} />
+  {/if}
 </main>
 
-<dialog bind:this={settingsDialog} aria-labelledby="settings-title" onclose={() => toolsMenuButton.focus()}>
+<dialog bind:this={settingsDialog} aria-labelledby="settings-title" onclose={() => {
+  settingsOpen = false;
+  toolsMenuButton.focus();
+}}>
   <h2 id="settings-title">Settings</h2>
   <div class="setting-row">
     <label for="appearance">Appearance</label>
@@ -346,6 +519,8 @@
       <option value="dark">Dark</option>
     </select>
   </div>
+  {#if providerError}<p class="error" role="alert">{providerError}</p>{/if}
+  <ProviderSettings initial={providers} {timeout} open={settingsOpen} onSave={saveProviders} />
   <form method="dialog">
     <button class="settings-done">Done</button>
   </form>
@@ -362,7 +537,8 @@
   .toolbar { min-height: var(--toolbar-height); padding-inline: 4px; }
   dialog {
     box-sizing: border-box;
-    width: min(25rem, calc(100% - 2rem));
+    width: min(38rem, calc(100% - 2rem));
+    max-height: 85vh;
     padding: 1rem;
     color: var(--text);
     background: var(--surface-panel);
@@ -378,7 +554,7 @@
     padding-block: 1rem;
   }
   .setting-row select { padding: .25rem .4rem; }
-  dialog form { display: flex; justify-content: flex-end; }
+  dialog > form { display: flex; justify-content: flex-end; margin-top: .5rem; }
   .settings-done {
     background: var(--button-surface);
     padding: .3rem .7rem;
@@ -427,7 +603,8 @@
   summary:hover, details[open] summary, .icon-button:hover:not(:disabled),
   .menu-items button:hover:not(:disabled) { background: var(--hover); }
   .icon-button:active:not(:disabled) { background: var(--button-pressed); }
-  main { flex: 1; min-height: 0; display: flex; }
+  .icon-button:disabled { opacity: .32; cursor: not-allowed; }
+  main { position: relative; flex: 1; min-height: 0; display: flex; }
   aside {
     flex: 0 0 clamp(12rem, 26%, 22rem);
     box-sizing: border-box;
@@ -455,18 +632,90 @@
   .entry-icon { display: flex; flex: none; color: var(--text-secondary); }
   .entry[aria-expanded="true"] .entry-icon { color: var(--accent); }
   .entry[aria-current] { background: var(--selection); border-radius: .25rem; }
+  .agent-toggle { position: relative; }
+  .approval-count {
+    position: absolute; top: 0; right: -3px;
+    min-width: 1em; padding: 0 .15em; border-radius: 3px;
+    font-size: 10px; background: #efc675; color: #283441;
+  }
   .icon-button[aria-pressed="true"] { background: var(--selection); }
   .editor-area { display: flex; flex: 1; flex-direction: column; min-height: 0; }
   .workspace { display: flex; flex: 1; flex-direction: column; min-width: 0; }
-  .file-bar {
+  .document-tabs {
     display: flex;
-    align-items: center;
-    min-height: 26px;
-    padding-inline: .5rem;
+    align-items: stretch;
+    min-height: 30px;
+    overflow-x: auto;
     border-bottom: 1px solid var(--border);
+    background: var(--surface-chrome);
   }
-  .file-bar span { overflow-wrap: anywhere; }
+  .document-tab {
+    display: flex;
+    flex: 0 1 12rem;
+    min-width: 6rem;
+    max-width: 18rem;
+    border-right: 1px solid var(--border);
+  }
+  .document-tab.active { background: var(--surface-editor); box-shadow: inset 0 -2px var(--accent); }
+  .tab-select {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    align-items: center;
+    gap: var(--control-gap);
+    padding: 4px 6px;
+    border: 0;
+    background: transparent;
+    text-align: left;
+  }
+  .tab-select span:nth-of-type(1) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tab-close {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 24px;
+    margin: 3px 2px;
+    border: 0;
+    border-radius: var(--control-radius);
+    background: transparent;
+  }
+  .tab-close:hover { background: var(--hover); }
+  .dirty { color: var(--accent); font-weight: 700; }
   .empty { margin: auto; }
   p { color: var(--text-secondary); }
   .error { color: var(--error); }
+  .workspace-error {
+    flex: none;
+    margin: 0;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--border);
+    color: var(--error);
+    background: var(--surface-panel);
+  }
+
+  @media (max-width: 900px) {
+    aside { flex-basis: clamp(9rem, 22%, 11rem); }
+  }
+
+  @media (max-width: 700px) {
+    aside {
+      position: absolute;
+      z-index: 20;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: min(16rem, 70%);
+      border-right: 1px solid var(--border);
+      box-shadow: 4px 0 12px rgb(0 0 0 / 18%);
+    }
+    main.narrow > :global(.agent-panel:not([hidden])) {
+      position: absolute;
+      z-index: 19;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: min(22rem, 78%);
+      box-shadow: -4px 0 12px rgb(0 0 0 / 18%);
+    }
+  }
 </style>

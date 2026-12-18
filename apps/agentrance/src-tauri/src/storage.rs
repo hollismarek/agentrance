@@ -105,20 +105,7 @@ pub fn connection(db: &Connection, id: &str) -> rusqlite::Result<SavedConnection
         },
     )
 }
-#[derive(Debug, Default, serde::Deserialize, serde::Serialize, PartialEq)]
-pub struct AgentPreferences {
-    pub agent: Option<String>,
-    pub model: Option<String>,
-}
-
-impl AgentPreferences {
-    pub fn from_snapshot(snapshot: &Value) -> Self {
-        Self {
-            agent: snapshot["selection"]["current"].as_str().map(str::to_owned),
-            model: snapshot["model"]["current"].as_str().map(str::to_owned),
-        }
-    }
-}
+pub use agentrance_acp::AgentPreferences;
 
 pub fn save_agent_preferences(db: &Connection, id: &str, preferences: &AgentPreferences) -> rusqlite::Result<()> {
     let raw = json!(preferences).to_string();
@@ -149,21 +136,7 @@ pub fn agent_preferences(db: &Connection, id: &str) -> rusqlite::Result<AgentPre
         .map(|snapshot| AgentPreferences::from_snapshot(&snapshot)).unwrap_or_default())
 }
 
-pub fn one_line(text: &str, limit: usize) -> String {
-    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.chars().count() > limit {
-        format!(
-            "{}…",
-            normalized
-                .chars()
-                .take(limit.saturating_sub(1))
-                .collect::<String>()
-                .trim_end()
-        )
-    } else {
-        normalized
-    }
-}
+pub use agentrance_acp::one_line;
 pub(crate) fn prompt_display(value: &Value) -> Option<std::borrow::Cow<'_, str>> {
     if let Some(text) = value.as_str() {
         return Some(text.into());

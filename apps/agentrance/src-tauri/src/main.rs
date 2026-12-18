@@ -1,13 +1,12 @@
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 
 mod platform;
-mod discovery;
+use agentrance_acp::discovery;
 mod attachments;
 mod channel;
-mod settings;
+use agentrance_acp::settings;
 mod workspace;
-mod acp;
-mod agents;
+use agentrance_acp::acp;
 mod clipboard;
 mod storage;
 mod event_delivery;
@@ -26,24 +25,14 @@ mod external_link;
 mod project_browser;
 mod history_search;
 use rusqlite::{params, Connection};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 use tauri::{Emitter, Manager};
-#[derive(Clone, Serialize, Deserialize)]
-struct Provider {
-    id: String,
-    name: String,
-    executable: String,
-    args: Vec<String>,
-    env: HashMap<String, String>,
-    #[serde(default, rename = "pathAdditions", skip_serializing_if = "Vec::is_empty")]
-    path_additions: Vec<String>,
-    cwd: String,
-}
+use agentrance_acp::Provider;
 struct AppState {
     profile: std::path::PathBuf,
     recovery_guard: std::sync::atomic::AtomicBool,
@@ -68,6 +57,10 @@ fn finish_app_exit(app: tauri::AppHandle) {
     app.exit(0);
 }
 fn event(app: &tauri::AppHandle, id: &str, kind: &str, data: Value) {
+    // The standalone transcript already expires approvals on the recorded done event.
+    if kind == "permissions_cleared" {
+        return;
+    }
     if kind == "mcp_status" {
         let _ = app.emit("mcp-status-changed", id);
         return;
@@ -198,7 +191,11 @@ async fn new_session(app: tauri::AppHandle, mut provider: Provider) -> Result<St
     }
     let id = uuid::Uuid::new_v4().to_string();
     provider.cwd = platform::project_directory(std::path::Path::new(&provider.cwd))?;
-    let client = acp::Client::start(app.clone(), id.clone(), &provider).await?;
+    let client = acp::Client::start_transport(&provider, {
+        let app = app.clone();
+        let id = id.clone();
+        Arc::new(move |kind, data| event(&app, &id, kind, data))
+    }).await?;
     let init=client.initialize().await?;
     *client.prompt_caps.lock().map_err(|e|e.to_string())?=init["agentCapabilities"]["promptCapabilities"].clone();
     if init["protocolVersion"] != 1 {
@@ -514,9 +511,7 @@ async fn permission(
         .get(&id)
         .cloned()
         .ok_or("Session closed")?;
-    let decision = client.respond_permission(request, option).await?;
-    event(&app, &id, "permission_resolved", decision);
-    Ok(())
+    client.respond_permission(request, option).await.map(|_| ())
 }
 #[tauri::command]
 async fn cancel(app: tauri::AppHandle, id: String) -> Result<(), String> {
@@ -894,3 +889,6 @@ fn main() {
             }
         });
 }
+
+#[cfg(test)]
+mod acp_storage_test;

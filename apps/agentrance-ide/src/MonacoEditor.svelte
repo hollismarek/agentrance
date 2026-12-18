@@ -22,41 +22,86 @@
     },
   });
 
-  let { path, initialText, readOnly, theme, onChange }: {
+  let { path, initialText, openPaths, readOnly, theme, onChange }: {
     path: string;
     initialText: string;
+    openPaths: string[];
     readOnly: boolean;
     theme: Theme;
-    onChange: (text: string) => void;
+    onChange: (path: string, text: string) => void;
   } = $props();
 
   let container: HTMLDivElement;
   let instance = $state.raw<editor.IStandaloneCodeEditor>();
+  let latestOnChange = $derived(onChange);
+  const models = new Map<string, editor.ITextModel>();
+  const modelChanges = new Map<string, { dispose: () => void }>();
+  const viewStates = new Map<string, editor.ICodeEditorViewState | null>();
+  let selectedPath = '';
 
   onMount(() => {
-    const model = editor.createModel(initialText, undefined, Uri.from({ scheme: 'project', path: '/' + path }));
     const view = editor.create(container, {
-      model,
       theme: theme === 'dark' ? 'vs-dark' : 'vs',
       automaticLayout: true,
-      ariaLabel: 'Editor for ' + path,
       minimap: { enabled: false },
       readOnly,
     });
     instance = view;
-    const change = model.onDidChangeContent(() => onChange(model.getValue(undefined, true)));
-    view.focus();
 
     return () => {
-      change.dispose();
       view.dispose();
-      model.dispose();
+      for (const change of modelChanges.values()) change.dispose();
+      for (const model of models.values()) model.dispose();
     };
+  });
+
+  $effect(() => {
+    if (!instance) return;
+    const activePath = path;
+    const activeText = initialText;
+    if (selectedPath && selectedPath !== activePath) {
+      viewStates.set(selectedPath, instance.saveViewState());
+    }
+    let model = models.get(activePath);
+    if (!model) {
+      model = editor.createModel(activeText, undefined, Uri.from({ scheme: 'project', path: '/' + activePath }));
+      models.set(activePath, model);
+      modelChanges.set(activePath, model.onDidChangeContent(() =>
+        latestOnChange(activePath, model!.getValue(undefined, true))));
+    }
+    instance.setModel(model);
+    instance.updateOptions({ ariaLabel: 'Editor for ' + activePath });
+    const viewState = viewStates.get(activePath);
+    if (viewState) instance.restoreViewState(viewState);
+    selectedPath = activePath;
+    instance.focus();
+  });
+
+  $effect(() => {
+    if (!instance) return;
+    const kept = new Set(openPaths);
+    for (const [modelPath, model] of models) {
+      if (kept.has(modelPath)) continue;
+      modelChanges.get(modelPath)?.dispose();
+      modelChanges.delete(modelPath);
+      model.dispose();
+      models.delete(modelPath);
+      viewStates.delete(modelPath);
+    }
   });
 
   $effect(() => instance?.updateOptions({ readOnly }));
   $effect(() => {
-    if (instance) editor.setTheme(theme === 'dark' ? 'vs-dark' : 'vs');
+    if (!instance) return;
+    const colors = getComputedStyle(document.documentElement);
+    const name = 'agentrance-' + theme;
+    editor.defineTheme(name, {
+      base: theme === 'dark' ? 'vs-dark' : 'vs',
+      inherit: true,
+      rules: [],
+      colors: { 'editor.background': colors.getPropertyValue('--surface-editor').trim() },
+    });
+    editor.setTheme(name);
   });
 </script>
 

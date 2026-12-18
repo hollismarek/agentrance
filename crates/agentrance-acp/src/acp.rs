@@ -1,4 +1,6 @@
-use super::*;
+use crate::{platform, AgentPreferences, Provider};
+use serde_json::{json, Value};
+use std::{collections::HashMap, sync::{Arc, Mutex}};
 use std::{
     process::Stdio,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
@@ -27,7 +29,7 @@ impl DiagnosticTail {
         else { format!("{message}\nProvider diagnostics (stderr, last {DIAGNOSTIC_LIMIT} bytes):\n{}", text.trim()) }
     }
 }
-pub(crate) struct PromptReply {
+pub struct PromptReply {
     pub result: Result<Value, String>,
     pub kiro_credits: Option<f64>,
 }
@@ -41,7 +43,7 @@ struct Pending {
     revision: u64,
     mode: Option<String>,
 }
-type EventSink = Arc<dyn Fn(&str, Value) + Send + Sync>;
+pub type EventSink = Arc<dyn Fn(&str, Value) + Send + Sync>;
 #[derive(Default)]
 struct ImportedTranscript {
     session_id: String,
@@ -125,8 +127,8 @@ fn mcp_status(params: &Value) -> Option<Value> {
 }
 
 pub struct Client {
-    pub(crate) launch_diagnostics: Value,
-    pub(crate) launch_environment: Value,
+    pub launch_diagnostics: Value,
+    pub launch_environment: Value,
     connection_id: String,
     kiro_compact: AtomicBool,
     kiro_account_usage: AtomicBool,
@@ -260,7 +262,7 @@ fn token_count(value: &Value) -> Option<u64> {
     value.as_u64().filter(|n| *n <= MAX_SAFE_INTEGER)
 }
 
-pub(crate) fn prompt_usage(reply: &Value) -> Option<Value> {
+pub fn prompt_usage(reply: &Value) -> Option<Value> {
     let usage = &reply["usage"];
     let counts: serde_json::Map<String, Value> = ["inputTokens", "outputTokens", "totalTokens"]
         .into_iter()
@@ -285,18 +287,11 @@ impl Drop for Client {
     }
 }
 impl Client {
-    pub async fn start(
-        app: tauri::AppHandle,
-        id: String,
-        p: &Provider,
-    ) -> Result<Arc<Self>, String> {
-        Self::start_transport(p, Arc::new(move |kind, data| event(&app, &id, kind, data))).await
-    }
-    pub(crate) async fn start_transport(p: &Provider, emit: EventSink) -> Result<Arc<Self>, String> {
+    pub async fn start_transport(p: &Provider, emit: EventSink) -> Result<Arc<Self>, String> {
         let executable=platform::provider_executable(p)?;
         let (command, node_fallback) = platform::provider_command(p, &executable, true)?;
-        let launch_diagnostics = crate::connection_diagnostics::launch(&command, node_fallback, !p.path_additions.is_empty());
-        let launch_environment = crate::connection_diagnostics::launch_environment(&command);
+        let launch_diagnostics = crate::diagnostics::launch(&command, node_fallback, !p.path_additions.is_empty());
+        let launch_environment = crate::diagnostics::launch_environment(&command);
         let mut command = Command::from(command);
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW; stdio remains piped.
@@ -432,12 +427,12 @@ impl Client {
                                     Some("config_option_update" | "current_mode_update")
                                 );
                             let before = remember.then(|| {
-                                crate::storage::AgentPreferences::from_snapshot(&state.snapshot())
+                                AgentPreferences::from_snapshot(&state.snapshot())
                             });
                             if state.update(u) {
                                 let after = state.snapshot();
                                 let changed = before.is_some_and(|before| {
-                                    before != crate::storage::AgentPreferences::from_snapshot(&after)
+                                    before != AgentPreferences::from_snapshot(&after)
                                 });
                                 Some((after, changed))
                             } else {
@@ -560,7 +555,11 @@ impl Client {
                     if let Some(request) = request {
                         if request.method == "session/prompt" {
                             // Expire this turn's approvals before the next prompt can start.
-                            permissions.lock().await.clear();
+                            let mut approvals = permissions.lock().await;
+                            if !approvals.is_empty() {
+                                approvals.clear();
+                                emit("permissions_cleared", Value::Null);
+                            }
                         }
                         if v.get("error").is_none() {
                             // Apply setup/configuration results in wire order,
@@ -639,7 +638,7 @@ impl Client {
         Ok(init)
     }
 
-    pub(crate) async fn kiro_account_usage(&self) -> Result<Value, String> {
+    pub async fn kiro_account_usage(&self) -> Result<Value, String> {
         if !self.kiro_account_usage.load(Ordering::SeqCst) {
             return Err("This connection does not advertise Kiro account usage.".into());
         }
@@ -669,7 +668,7 @@ impl Client {
         handshake["agentranceConnectionId"] = json!(self.connection_id);
         handshake
     }
-    pub(crate) fn connection_id(&self) -> &str { &self.connection_id }
+    pub fn connection_id(&self) -> &str { &self.connection_id }
     pub fn is_connected(&self) -> bool {
         self.connected.load(Ordering::SeqCst) && !self.stopped.load(Ordering::SeqCst)
     }
@@ -685,7 +684,7 @@ impl Client {
         if notify { (self.emit)("disconnected", Value::Null); }
     }
     pub async fn restore(&self, init: &Value, remote: &str, cwd: &str) -> Result<(), String> {
-        let method = agentrance_acp::resume::method(init)?;
+        let method = crate::resume::method(init)?;
         self.replaying
             .store(method == "session/load", Ordering::SeqCst);
         let result = self
@@ -742,7 +741,7 @@ impl Client {
     pub async fn set_model(&self, id: &str) -> Result<Value, String> {
         self.set_selection(id, true).await
     }
-    pub async fn restore_preferences(&self, preferences: &crate::storage::AgentPreferences) -> Vec<String> {
+    pub async fn restore_preferences(&self, preferences: &AgentPreferences) -> Vec<String> {
         let mut warnings = Vec::new();
         // Changing the agent can reset its model or change the list of models.
         for (kind, key, wanted) in [("agent", "selection", &preferences.agent), ("model", "model", &preferences.model)] {
@@ -930,6 +929,12 @@ impl Client {
         let decision = json!({"request":request,"option":option,"optionKind":selected.map(|o|o["kind"].clone()),"optionName":selected.map(|o|o["name"].clone()),"agentranceConnectionId":self.connection_id});
         self.send(json!({"jsonrpc":"2.0","id":request,"result":{"outcome":match &option{Some(o)=>json!({"outcome":"selected","optionId":o}),None=>json!({"outcome":"cancelled"})}}})).await?;
         permissions.remove(&request.to_string());
+        {
+            let _gate = self.emission_gate.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.stopped.load(Ordering::SeqCst) {
+                (self.emit)("permission_resolved", decision.clone());
+            }
+        }
         if permissions.is_empty() {
             let decision_at = tokio::time::Instant::now();
             for pending in self.pending.lock().await.values() {
@@ -1628,77 +1633,5 @@ for line in sys.stdin:
                 c.shutdown();
             }
         }).await.expect("mock agent selection timed out");
-    }
-    #[tokio::test]
-    async fn model_selection_uses_its_own_config_and_tracks_dependent_provider_updates() {
-        tokio::time::timeout(Duration::from_secs(10),async{
-            let script=r#"
-import sys,json
-model='auto'
-agent='plan'
-restoring=False
-def config():return [{'id':'model','category':'model','type':'select','currentValue':model,'options':[{'value':'auto','name':'Auto'},{'value':'sonnet','name':'Claude Sonnet'},{'value':'unavailable','name':'Unavailable'}]}]
-def send(v):print(json.dumps(v),flush=True)
-for line in sys.stdin:
- m=json.loads(line);p=m.get('params',{});method=m['method']
- if method in ('session/new','session/resume'):
-  restoring=method=='session/resume'
-  if restoring: assert p['sessionId']=='r'
-  result={'sessionId':'r','modes':{'currentModeId':agent,'availableModes':[{'id':'plan','name':'Plan'},{'id':'code','name':'Code'}]},'configOptions':config()}
- elif method=='session/set_config_option':
-  assert p['sessionId']=='r' and p['configId']=='model'
-  if p['value']=='unavailable':
-   send({'jsonrpc':'2.0','id':m['id'],'error':{'code':-32602,'message':'Model unavailable'}});continue
-  assert p['value']=='sonnet' and (not restoring or agent=='code');model='sonnet';result={'configOptions':config()}
- elif method=='session/set_mode':
-  assert p['modeId']=='code';agent='code';model='auto'
-  send({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'r','update':{'sessionUpdate':'config_option_update','configOptions':config()}}})
-  result={}
- elif method=='session/prompt':
-  model='sonnet'
-  send({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'r','update':{'sessionUpdate':'config_option_update','configOptions':config()}}})
-  result={'stopReason':'end_turn'}
- else:raise AssertionError(method)
- send({'jsonrpc':'2.0','id':m['id'],'result':result})
-"#;
-            let p=Provider{id:"mock".into(),name:"Mock".into(),executable:test_python(),args:vec!["-u".into(),"-c".into(),script.into()],env:HashMap::new(),path_additions: Vec::new(), cwd:std::env::temp_dir().to_string_lossy().into_owned()};
-            let db = Connection::open_in_memory().unwrap();
-            storage::initialize(&db).unwrap();
-            db.execute("INSERT INTO sessions(id,provider,cwd) VALUES('local','Mock','/tmp')", []).unwrap();
-            let db = Arc::new(Mutex::new(db));
-            let event_db = db.clone();
-            let emit: EventSink = Arc::new(move |kind, snapshot| {
-                if kind == "agent_state_live" {
-                    storage::record_activity(&event_db.lock().unwrap(), "local", "agent_state", &snapshot, 0, true).unwrap();
-                }
-            });
-            let c=Client::start_transport(&p,emit.clone()).await.unwrap();
-            c.request("session/new",json!({})).await.unwrap();*c.remote.lock().await="r".into();
-            c.enable_live_selections();
-            assert!(c.set_model("plan").await.is_err());
-            assert!(c.set_model("unavailable").await.unwrap_err().contains("Model unavailable"));
-            assert_eq!(c.agent_snapshot().unwrap()["model"]["current"],"auto");
-            let snapshot=c.set_model("sonnet").await.unwrap();assert_eq!(snapshot["model"]["current"],"sonnet");assert_eq!(snapshot["selection"]["current"],"plan");
-            let snapshot=c.set_agent("code").await.unwrap();assert_eq!(snapshot["model"]["current"],"auto");assert_eq!(snapshot["selection"]["current"],"code");
-            let saved = || storage::agent_preferences(&db.lock().unwrap(), "local").unwrap();
-            assert_eq!(saved().agent.as_deref(), Some("code"));
-            assert_eq!(saved().model.as_deref(), Some("auto"));
-            c.request("session/prompt", json!({"sessionId":"r","prompt":[]})).await.unwrap();
-            let preferences = saved();
-            assert_eq!(preferences.agent.as_deref(), Some("code"));
-            assert_eq!(preferences.model.as_deref(), Some("sonnet"));
-            let idle=c.turn.lock().await;assert!(c.set_model("sonnet").await.is_err());drop(idle);c.shutdown();
-            let resumed=Client::start_transport(&p,emit).await.unwrap();
-            resumed.restore(&json!({"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}),"r",&p.cwd).await.unwrap();
-            assert_eq!(saved(), preferences);
-            assert!(resumed.restore_preferences(&preferences).await.is_empty());
-            let state=resumed.agent_snapshot().unwrap();
-            assert_eq!(crate::storage::AgentPreferences::from_snapshot(&state),preferences);
-            let warnings=resumed.restore_preferences(&crate::storage::AgentPreferences{agent:None,model:Some("unavailable".into())}).await;
-            assert_eq!(warnings.len(),1);
-            assert!(warnings[0].contains("Model unavailable"));
-            assert_eq!(saved(), preferences);
-            resumed.shutdown();
-        }).await.expect("model selection timed out");
     }
 }

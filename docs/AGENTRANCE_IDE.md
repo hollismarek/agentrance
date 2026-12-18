@@ -22,13 +22,20 @@ the IDE to help develop and review its own code.
   foreground command is running when shell integration is available. Bash
   4.4 and newer get automatic integration on Unix. Other shells can report
   directory and command status using standard terminal escape sequences.
+- **Tools → Settings** configures ACP providers and response timeout. The
+  **Agent Chat** toolbar button opens one live, project-rooted session.
+  The transcript renders streamed Markdown, and permission requests require
+  an explicit choice. Switching Explorer projects leaves a live session
+  bound to the folder it started in.
 - `apps/agentrance` contains the independently installable React application.
   It retains its installed identity and existing history, provider settings,
   and workspace data. Use the installed Stable app for coding and review
   conversations while restarting the IDE development build.
 - Both apps use the root npm and Cargo workspaces. The shared
-  `crates/agentrance-acp` crate currently contains the session resume capability
-  helper. The `crates/agentrance-project` crate provides project path validation
+  `crates/agentrance-acp` crate owns the ACP transport, provider launch,
+  discovery, settings persistence, and protocol session helpers. The apps
+  use their own data directories. `packages/providers` shares provider
+  presets and form validation. The `crates/agentrance-project` crate provides project path validation
   and bounded directory listings for both apps. Extract transport or provider
   code incrementally when an IDE feature needs it. Preserve the existing
   behavior and tests when moving code.

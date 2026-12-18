@@ -36,6 +36,9 @@ attention first.
 
 ## Extend the workspace
 
+- Bring Agentrance's chat toolbar actions to the IDE with shared command
+  handlers and labeled icons. Include previous and next navigation, transcript
+  search, bookmarks, and a conversation details panel.
 - Let Monaco handle large UTF-8 files without an IDE-imposed size cap.
   Revisit this if real projects expose memory or responsiveness problems.
 - Add read-only file viewing after the first vertical slice, ahead of expanded
@@ -58,3 +61,18 @@ attention first.
   optional layout presets.
 - Evaluate detached windows and multi-monitor support once component state
   survives moves within the main window.
+
+
+## Extensions
+
+- Add the [extension framework](AGENTRANCE_IDE_EXTENSIONS.md) incrementally,
+  starting with project-tree contributions and a versioned out-of-process host.
+- Prototype the shared interfaces with .NET 10 on Linux. Extend that work with
+  [Windows .NET](AGENTRANCE_IDE_DOTNET_EXTENSION.md), starting with an
+  MSBuild-backed Solution Explorer for C# and VB.NET. Investigate
+  .NET Framework 4.7.2 debugger compatibility early, then add build and debug
+  support around a representative Windows work solution.
+- Add the [Tauri and Rust extension](AGENTRANCE_IDE_TAURI_EXTENSION.md) as a
+  Linux-testable consumer of the shared project and task interfaces. Use the
+  Agentrance monorepo to verify app selection, development runs, clickable
+  build diagnostics, and sending task context to an agent.

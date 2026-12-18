@@ -1,7 +1,7 @@
 {
   "name": "agentrance-workspace",
   "private": true,
-  "workspaces": ["apps/*"],
+  "workspaces": ["apps/*", "packages/*"],
   "scripts": {
     "dev": "npm run dev --workspace agent-desk",
     "build": "npm run build --workspace agent-desk",

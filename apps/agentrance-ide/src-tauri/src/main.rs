@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chat;
 mod file;
 mod project;
 mod terminal;
@@ -24,6 +25,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(project::OpenProject::default())
+        .manage(chat::Chat::default())
         .manage(terminal::ProjectTerminal::default())
         .invoke_handler(tauri::generate_handler![
             project::open_project,
@@ -35,7 +37,16 @@ fn main() {
             terminal::write_terminal,
             terminal::resize_terminal,
             terminal::terminal_consumed,
-            terminal::stop_terminal
+            terminal::stop_terminal,
+            chat::load_ide_providers,
+            chat::save_ide_providers,
+            chat::discover_ide_providers,
+            chat::open_chat,
+            chat::prompt_chat,
+            chat::cancel_chat,
+            chat::decide_chat_permission,
+            chat::close_chat,
+            chat::open_chat_link
         ])
         .setup(|app| {
             std::fs::create_dir_all(app.path().app_data_dir()?)?;
@@ -46,6 +57,7 @@ fn main() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 app.state::<terminal::ProjectTerminal>().stop(None);
+                app.state::<chat::Chat>().close(None);
             }
         });
 }

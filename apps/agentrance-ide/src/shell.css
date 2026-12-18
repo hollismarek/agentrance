@@ -1,6 +1,7 @@
 :root {
   color-scheme: light;
-  --surface-editor: #fff;
+  /* Monaco's token palette requires six-digit hex colors. */
+  --surface-editor: #ffffff;
   --surface-panel: #f2f4f7;
   --surface-chrome: #e8ecf0;
   --border: #cdd3da;
