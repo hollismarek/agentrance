@@ -2,7 +2,11 @@
   import { micromark } from 'micromark';
   import { gfm, gfmHtml } from 'micromark-extension-gfm';
 
-  let { text, onLink }: { text: string; onLink: (href: string) => void } = $props();
+  let { text, onLink, linkPolicy = 'web' }: {
+    text: string;
+    onLink: (href: string) => void;
+    linkPolicy?: 'web' | 'project';
+  } = $props();
   // Escape raw HTML and keep image downloads out of untrusted transcripts.
   const extensions = [gfm(), { disable: { null: ['labelStartImage'] } }];
   let html = $derived(micromark(text, { extensions, htmlExtensions: [gfmHtml()] }));
@@ -12,7 +16,7 @@
     if (!anchor) return;
     event.preventDefault();
     const href = anchor.getAttribute('href');
-    if (href && /^https?:\/\//i.test(href)) onLink(href);
+    if (href && (linkPolicy === 'project' || /^https?:\/\//i.test(href))) onLink(href);
   }
 </script>
 

@@ -1,11 +1,12 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import { getCurrentWindow } from '@tauri-apps/api/window';
-  import { onMount } from 'svelte';
-  import { FolderClosed, FolderOpen, PanelLeft, Save, Terminal as TerminalIcon, MessagesSquare, X } from '@lucide/svelte';
+  import { onMount, tick } from 'svelte';
+  import { Code, Eye, FolderClosed, FolderOpen, PanelLeft, Save, Terminal as TerminalIcon, MessagesSquare, X } from '@lucide/svelte';
 
   import { parseProviders, type Provider } from '@agentrance/providers';
   import ProviderSettings from './ProviderSettings.svelte';
+  import { markdownHeadingSlug, resolveMarkdownLink } from './markdownLinks';
   import { fileIcon } from './fileIcon';
   import { appearanceKey, readAppearance, resolveTheme, type Appearance } from './theme';
 
@@ -56,14 +57,75 @@
   let busy = $state(false);
   let error = $state('');
 
-  type OpenFile = { path: string; initialText: string; savedText: string; text: string };
+  type OpenFile = { path: string; initialText: string; savedText: string; text: string; preview?: boolean; previewScroll?: number };
   let MonacoEditor = $state.raw<typeof import('./MonacoEditor.svelte').default>();
+  let MarkdownPreview = $state.raw<typeof import('./MarkdownContent.svelte').default>();
+  let loadingPreview = $state(false);
+  let previewElement = $state<HTMLElement>();
   let openFiles = $state<OpenFile[]>([]);
   let file = $derived(openFiles.find((entry) => entry.path === activePath) ?? null);
   let activePath = $state('');
   let dirty = $derived(file !== null && file.text !== file.savedText);
+  let isMarkdown = $derived(file !== null && /\.(md|markdown)$/i.test(file.path));
   let explorerVisible = $state(true);
   let closingPaths = $state(new Set<string>());
+
+  async function toggleMarkdownPreview() {
+    if (!file || !isMarkdown || loadingPreview) return;
+    const target = file;
+    if (target.preview || MarkdownPreview) {
+      target.preview = !target.preview;
+      return;
+    }
+    loadingPreview = true;
+    try {
+      MarkdownPreview = (await import('./MarkdownContent.svelte')).default;
+      if (openFiles.includes(target)) target.preview = true;
+    } catch (reason) {
+      error = String(reason);
+    } finally {
+      loadingPreview = false;
+    }
+  }
+
+  function restorePreviewScroll(element: HTMLElement, target: OpenFile) {
+    element.scrollTop = target.previewScroll ?? 0;
+  }
+
+  async function openPreviewLink(href: string) {
+    if (/^https?:\/\//i.test(href)) {
+      await invoke('open_chat_link', { href }).catch((reason) => { error = String(reason); });
+      return;
+    }
+    if (!file || busy) return;
+    const destination = resolveMarkdownLink(file.path, href);
+    if (!destination) return;
+    if (destination.path !== file.path) {
+      await openFile(destination.path);
+      if (file?.path !== destination.path) return;
+      if (isMarkdown) file.preview = true;
+    }
+    if (!destination.anchor) return;
+    await tick();
+    if (file?.path !== destination.path || !previewElement) return;
+    const target = Array.from(previewElement.querySelectorAll('[id]'))
+      .find((element) => element.id === destination.anchor);
+    if (target) {
+      target.scrollIntoView({ block: 'start' });
+      return;
+    }
+    const seen = new Set<string>();
+    for (const heading of Array.from(previewElement.querySelectorAll('h1, h2, h3, h4, h5, h6'))) {
+      const base = markdownHeadingSlug(heading.textContent ?? '');
+      let slug = base;
+      for (let suffix = 1; seen.has(slug); suffix++) slug = base + '-' + suffix;
+      seen.add(slug);
+      if (slug === destination.anchor) {
+        heading.scrollIntoView({ block: 'start' });
+        break;
+      }
+    }
+  }
 
   const mac = navigator.platform.startsWith('Mac');
   const modifier = mac ? 'Cmd' : 'Ctrl';
@@ -484,12 +546,35 @@
         </div>
       {/if}
       {#if file && MonacoEditor}
-        <MonacoEditor path={file.path} initialText={file.initialText} openPaths={openFiles.map((entry) => entry.path)}
-          readOnly={busy} {theme}
-          onChange={(changedPath, text) => {
-            const changedFile = openFiles.find((entry) => entry.path === changedPath);
-            if (changedFile) changedFile.text = text;
-          }} />
+        {#if isMarkdown}
+          <div class="preview-controls">
+            <span>{file.preview ? 'Preview' : 'Source'}</span>
+            <button class="icon-button" disabled={loadingPreview} onclick={toggleMarkdownPreview}
+              aria-label={file.preview ? 'Show Markdown Source' : 'Show Markdown Preview'}
+              title={file.preview ? 'Show Markdown Source' : 'Show Markdown Preview'}>
+              {#if file.preview}<Code size={16} aria-hidden="true" />{:else}<Eye size={16} aria-hidden="true" />{/if}
+            </button>
+          </div>
+        {/if}
+        <div class="source-view" hidden={!!file.preview}>
+          <MonacoEditor path={file.path} initialText={file.initialText} openPaths={openFiles.map((entry) => entry.path)}
+            readOnly={busy} {theme}
+            onChange={(changedPath, text) => {
+              const changedFile = openFiles.find((entry) => entry.path === changedPath);
+              if (changedFile) changedFile.text = text;
+            }} />
+        </div>
+        {#if file.preview && MarkdownPreview}
+          {#key file.path}
+            {@const previewFile = file}
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex (Make the scrollable preview keyboard-focusable.) -->
+            <section class="markdown-preview" aria-label="Markdown preview" tabindex="0"
+              bind:this={previewElement} use:restorePreviewScroll={previewFile}
+              onscroll={(event) => { previewFile.previewScroll = event.currentTarget.scrollTop; }}>
+              <MarkdownPreview text={previewFile.text} onLink={openPreviewLink} linkPolicy="project" />
+            </section>
+          {/key}
+        {/if}
       {:else}
         <p class="empty">Select a file in Explorer to edit it.</p>
       {/if}
@@ -640,6 +725,13 @@
   }
   .icon-button[aria-pressed="true"] { background: var(--selection); }
   .editor-area { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+  .source-view:not([hidden]) { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+  .preview-controls {
+    display: flex; align-items: center; justify-content: flex-end;
+    gap: var(--control-gap); padding-inline: var(--control-gap);
+    border-bottom: 1px solid var(--border); color: var(--text-secondary);
+  }
+  .markdown-preview { flex: 1; min-height: 0; overflow: auto; padding: 1rem; }
   .workspace { display: flex; flex: 1; flex-direction: column; min-width: 0; }
   .document-tabs {
     display: flex;
