@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod chat;
+mod chat_history;
 mod file;
 mod project;
 mod terminal;
@@ -42,14 +43,19 @@ fn main() {
             chat::save_ide_providers,
             chat::discover_ide_providers,
             chat::open_chat,
+            chat_history::list_chat_history,
+            chat_history::read_chat_history,
             chat::prompt_chat,
             chat::cancel_chat,
             chat::decide_chat_permission,
             chat::close_chat,
+            chat::confirm_chat_close,
             chat::open_chat_link
         ])
         .setup(|app| {
-            std::fs::create_dir_all(app.path().app_data_dir()?)?;
+            let data_dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&data_dir)?;
+            app.manage(chat_history::ChatHistory::open(&data_dir.join("chat-history.sqlite3"))?);
             Ok(())
         })
         .build(context)

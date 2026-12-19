@@ -1,0 +1,198 @@
+use rusqlite::{params, Connection};
+use serde::Serialize;
+use std::{path::Path, sync::Mutex};
+use tauri::State;
+
+pub struct ChatHistory(Mutex<Connection>);
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedChat {
+    pub id: String,
+    pub provider_id: String,
+    pub name: String,
+    pub project: String,
+    #[serde(skip)]
+    pub remote: String,
+}
+
+#[derive(Serialize)]
+pub struct Turn {
+    role: String,
+    text: String,
+}
+
+impl ChatHistory {
+    pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        let db = Connection::open(path)?;
+        db.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE IF NOT EXISTS chats (
+                 id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, name TEXT NOT NULL,
+                 project TEXT NOT NULL, remote TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS chat_events (
+                 number INTEGER PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id),
+                 role TEXT NOT NULL, text TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS chat_events_by_chat ON chat_events(chat_id, number);",
+        )?;
+        Ok(Self(Mutex::new(db)))
+    }
+
+    fn query<T>(
+        &self,
+        operation: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> Result<T, String> {
+        let db = self.0.lock().map_err(|error| error.to_string())?;
+        operation(&db).map_err(|error| error.to_string())
+    }
+
+    pub fn create(&self, chat: &SavedChat) -> Result<(), String> {
+        self.query(|db| {
+            db.execute(
+                "INSERT INTO chats(id, provider_id, name, project, remote) VALUES (?, ?, ?, ?, ?)",
+                params![
+                    chat.id,
+                    chat.provider_id,
+                    chat.name,
+                    chat.project,
+                    chat.remote
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn chat(&self, id: &str) -> Result<SavedChat, String> {
+        self.query(|db| {
+            db.query_row(
+                "SELECT id, provider_id, name, project, remote FROM chats WHERE id = ?",
+                [id],
+                |row| {
+                    Ok(SavedChat {
+                        id: row.get(0)?,
+                        provider_id: row.get(1)?,
+                        name: row.get(2)?,
+                        project: row.get(3)?,
+                        remote: row.get(4)?,
+                    })
+                },
+            )
+        })
+    }
+
+    pub fn append(&self, id: &str, role: &str, text: &str) -> Result<i64, String> {
+        self.query(|db| {
+            db.execute(
+                "INSERT INTO chat_events(chat_id, role, text) VALUES (?, ?, ?)",
+                params![id, role, text],
+            )?;
+            Ok(db.last_insert_rowid())
+        })
+    }
+
+    pub fn remove_event(&self, number: i64) -> Result<(), String> {
+        self.query(|db| {
+            db.execute("DELETE FROM chat_events WHERE number = ?", [number])?;
+            Ok(())
+        })
+    }
+
+    fn turns(&self, id: &str) -> Result<Vec<Turn>, String> {
+        self.query(|db| {
+            let mut statement =
+                db.prepare("SELECT role, text FROM chat_events WHERE chat_id = ? ORDER BY number")?;
+            let mut rows = statement.query([id])?;
+            let mut turns: Vec<Turn> = Vec::new();
+            while let Some(row) = rows.next()? {
+                let role: String = row.get(0)?;
+                let text: String = row.get(1)?;
+                match turns.last_mut() {
+                    Some(last) if role == "assistant" && last.role == role => {
+                        last.text.push_str(&text)
+                    }
+                    _ => turns.push(Turn { role, text }),
+                }
+            }
+            Ok(turns)
+        })
+    }
+}
+
+#[derive(Serialize)]
+pub struct HistoryEntry {
+    id: String,
+    name: String,
+    preview: String,
+}
+
+#[tauri::command]
+pub fn list_chat_history(
+    history: State<'_, ChatHistory>,
+    project: String,
+) -> Result<Vec<HistoryEntry>, String> {
+    history.query(|db| {
+        let mut statement = db.prepare(
+            "SELECT chats.id, chats.name,
+                COALESCE((SELECT substr(text, 1, 100) FROM chat_events
+                          WHERE chat_id = chats.id AND role = 'user' ORDER BY number LIMIT 1), '')
+             FROM chats JOIN chat_events ON chat_events.chat_id = chats.id
+             WHERE project = ? GROUP BY chats.id ORDER BY max(chat_events.number) DESC",
+        )?;
+        let entries = statement
+            .query_map([project], |row| {
+                Ok(HistoryEntry {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    preview: row.get(2)?,
+                })
+            })?
+            .collect();
+        entries
+    })
+}
+
+#[tauri::command]
+pub fn read_chat_history(
+    history: State<'_, ChatHistory>,
+    id: String,
+) -> Result<(SavedChat, Vec<Turn>), String> {
+    Ok((history.chat(&id)?, history.turns(&id)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reopens_local_transcript_and_provider_session_id() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("chat-history.sqlite3");
+        {
+            let history = ChatHistory::open(&path).unwrap();
+            history
+                .create(&SavedChat {
+                    id: "local".into(),
+                    provider_id: "provider".into(),
+                    name: "Reviewer".into(),
+                    project: "/project".into(),
+                    remote: "remote".into(),
+                })
+                .unwrap();
+            history.append("local", "user", "Review this").unwrap();
+            history.append("local", "assistant", "Looks ").unwrap();
+            history.append("local", "assistant", "good").unwrap();
+            let unsent = history.append("local", "user", "Try again").unwrap();
+            history.remove_event(unsent).unwrap();
+        }
+        let history = ChatHistory::open(&path).unwrap();
+        let saved = history.chat("local").unwrap();
+        assert_eq!(saved.remote, "remote");
+        assert_eq!(saved.project, "/project");
+        let turns = history.turns("local").unwrap();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].text, "Review this");
+        assert_eq!(turns[1].text, "Looks good");
+    }
+}

@@ -1,23 +1,9 @@
 <script lang="ts">
-  import { Channel, invoke } from '@tauri-apps/api/core';
-  import { providerInitials, resolveProviderIcon, type Provider } from '@agentrance/providers';
-  import { Bot, Code, CodeXml, Ellipsis, Play, Sparkles, Terminal } from '@lucide/svelte';
-  import MarkdownContent from './MarkdownContent.svelte';
-  import PermissionDetails from './PermissionDetails.svelte';
-
-  type Permission = {
-    request: string | number;
-    params: {
-      toolCall?: unknown;
-      options?: { optionId: string; name: string }[];
-    };
-  };
-  type ChatEvent = { kind: 'delta'; data: string }
-    | { kind: 'permission'; data: Permission }
-    | { kind: 'permission_resolved'; data: Pick<Permission, 'request'> }
-    | { kind: 'permissions_cleared' }
-    | { kind: 'disconnected' };
-  type Turn = { role: 'user' | 'assistant'; text: string };
+  import { invoke } from '@tauri-apps/api/core';
+  import { History, Plus, X } from '@lucide/svelte';
+  import type { Provider } from '@agentrance/providers';
+  import { tick } from 'svelte';
+  import AgentChat from './AgentChat.svelte';
 
   let { project, projectBusy, providers, timeout, visible, onSettings, onPending }: {
     project: string | null;
@@ -29,257 +15,218 @@
     onPending: (count: number) => void;
   } = $props();
 
-  let provider = $state('');
-  let selectedProvider = $derived(providers.find((entry) => entry.id === provider) ?? providers[0]);
-  let session = $state<{ id: string; name: string; project: string; icon: ReturnType<typeof resolveProviderIcon> }>();
-  let turns = $state<Turn[]>([]);
-  let permissions = $state<Permission[]>([]);
-  let deciding = $state<string | number | null>(null);
-  let draft = $state('');
-  let error = $state('');
-  let connecting = $state(false);
-  let sending = $state(false);
-  let cancelling = $state(false);
-  let connected = $state(false);
-  let transcript: HTMLDivElement;
-  const providerMarks = { copilot: Bot, codex: CodeXml, gemini: Sparkles, opencode: Code, terminal: Terminal };
+  type ChatTab = {
+    id: number;
+    sessionId?: string;
+    saved?: [{ id: string; name: string; providerId: string; project: string }, { role: 'user' | 'assistant'; text: string }[]];
+    name: string;
+    pending: number;
+    connecting: boolean;
+    project?: string;
+    closing?: boolean;
+    view?: ReturnType<typeof AgentChat>;
+  };
+  let nextId = 1;
+  let tabs = $state<ChatTab[]>([{ id: nextId, name: 'New Chat', pending: 0, connecting: false }]);
+  let selected = $state(nextId);
 
-  $effect(() => onPending(permissions.length));
+  type HistoryEntry = { id: string; name: string; preview: string };
+  let history = $state<HistoryEntry[]>([]);
+  let historyProject = $state<string>();
+  let historyBusy = $state(false);
+  let historyError = $state('');
+  let historyVisible = $derived(historyProject !== undefined && historyProject === project);
 
-  $effect.pre(() => {
-    turns.at(-1)?.text;
-    if (transcript && transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 48) {
-      requestAnimationFrame(() => { if (transcript) transcript.scrollTop = transcript.scrollHeight; });
+  async function toggleHistory() {
+    if (historyVisible) {
+      historyProject = undefined;
+      return;
     }
-  });
-
-  async function start() {
-    if (!project || projectBusy || !selectedProvider || session) return;
-    const id = crypto.randomUUID();
-    session = { id, name: selectedProvider.name, project, icon: resolveProviderIcon(selectedProvider) };
-    connecting = true;
-    error = '';
-    turns = [];
-    permissions = [];
-    const events = new Channel<ChatEvent>();
-    events.onmessage = (event) => {
-      if (session?.id !== id) return;
-      if (event.kind === 'delta') {
-        const last = turns.at(-1);
-        if (last?.role === 'assistant') last.text += event.data;
-        else turns.push({ role: 'assistant', text: event.data });
-      } else if (event.kind === 'permission') {
-        permissions.push(event.data);
-      } else if (event.kind === 'permission_resolved') {
-        const request = event.data.request;
-        permissions = permissions.filter((permission) => permission.request !== request);
-      } else if (event.kind === 'permissions_cleared') {
-        permissions = [];
-      } else {
-        connected = false;
-        permissions = [];
-        error = 'Provider disconnected.';
-      }
-    };
+    if (!project || historyBusy) return;
+    const root = project;
+    historyProject = root;
+    historyBusy = true;
+    historyError = '';
+    history = [];
     try {
-      await invoke('open_chat', { id, providerId: selectedProvider.id, events });
-      connected = !error;
+      history = await invoke<HistoryEntry[]>('list_chat_history', { project: root });
     } catch (reason) {
-      error = String(reason);
-      permissions = [];
-      session = undefined;
+      historyError = String(reason);
     } finally {
-      connecting = false;
+      historyBusy = false;
     }
   }
 
-  async function send(event: SubmitEvent) {
+  async function openHistory(sessionId: string) {
+    if (!project || historyBusy) return;
+    const root = project;
+    const existing = tabs.find((tab) => tab.sessionId === sessionId);
+    if (existing) {
+      selected = existing.id;
+      historyProject = undefined;
+      return;
+    }
+    historyBusy = true;
+    historyError = '';
+    try {
+      const saved = await invoke<NonNullable<ChatTab['saved']>>('read_chat_history', { id: sessionId });
+      if (project !== root || saved[0].project !== root) return;
+      const id = ++nextId;
+      tabs.push({ id, sessionId, saved, name: saved[0].name, pending: 0, connecting: false });
+      selected = id;
+      historyProject = undefined;
+    } catch (reason) {
+      historyError = String(reason);
+    } finally {
+      historyBusy = false;
+    }
+  }
+
+  $effect(() => onPending(tabs.reduce((count, tab) => count + tab.pending, 0)));
+
+  function newChat() {
+    historyProject = undefined;
+    const id = ++nextId;
+    tabs.push({ id, name: 'New Chat', pending: 0, connecting: false });
+    selected = id;
+  }
+
+  export function hasLocalChatState(): boolean {
+    return tabs.some((tab) => tab.view?.hasLocalChatState());
+  }
+
+  export function revealPending() {
+    historyProject = undefined;
+    const active = tabs.find((tab) => tab.id === selected);
+    if (active?.pending) return;
+    const pending = tabs.find((tab) => tab.pending);
+    if (pending) selected = pending.id;
+  }
+
+  async function closeChat(tab: ChatTab) {
+    if (!tab.view || tab.closing || tab.connecting) return;
+    tab.closing = true;
+    try {
+      if (!(await tab.view.requestClose())) return;
+      const index = tabs.indexOf(tab);
+      if (index < 0) return;
+      tabs.splice(index, 1);
+      if (selected === tab.id) selected = tabs[Math.min(index, tabs.length - 1)]?.id ?? 0;
+    } finally {
+      tab.closing = false;
+    }
+  }
+
+  async function navigateTab(event: KeyboardEvent, id: number) {
+    const index = tabs.findIndex((tab) => tab.id === id);
+    const next = event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length
+      : event.key === 'ArrowRight' ? (index + 1) % tabs.length
+      : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1;
+    if (next < 0) return;
     event.preventDefault();
-    if (!session || !connected || sending || !draft.trim()) return;
-    const { id } = session;
-    const text = draft;
-    sending = true;
-    error = '';
-    draft = '';
-    turns.push({ role: 'user', text });
-    try {
-      await invoke('prompt_chat', { id, text, timeoutMinutes: timeout });
-    } catch (reason) {
-      if (session?.id === id) {
-        error = String(reason);
-        if (!draft.trim()) draft = text;
-      }
-    } finally {
-      if (session?.id === id) {
-        sending = false;
-        cancelling = false;
-      }
-    }
-  }
-
-  async function cancel() {
-    if (!session || cancelling) return;
-    const { id } = session;
-    cancelling = true;
-    try { await invoke('cancel_chat', { id }); }
-    catch (reason) {
-      if (session?.id === id) {
-        cancelling = false;
-        error = String(reason);
-      }
-    }
-  }
-
-  async function close() {
-    if (!session || connecting) return;
-    try {
-      await invoke('close_chat', { id: session.id });
-      session = undefined;
-      connected = false;
-      sending = false;
-      cancelling = false;
-      permissions = [];
-      deciding = null;
-    } catch (reason) { error = String(reason); }
-  }
-
-  async function decide(request: Permission['request'], option: string | null) {
-    if (!session || deciding !== null) return;
-    const { id } = session;
-    deciding = request;
-    try {
-      await invoke('decide_chat_permission', { id, request, option });
-    } catch (reason) {
-      if (session?.id === id) error = String(reason);
-    } finally {
-      if (session?.id === id) deciding = null;
-    }
-  }
-
-  function openLink(href: string) {
-    void invoke('open_chat_link', { href }).catch((reason) => { error = String(reason); });
+    const target = tabs[next].id;
+    selected = target;
+    await tick();
+    document.getElementById('agent-tab-' + target)?.focus();
   }
 </script>
 
 <aside class="agent-panel" aria-label="Agent chat" hidden={!visible}>
   <header>
     <strong>Agent Chat</strong>
-    {#if session}
-      <details class="session-actions" onfocusout={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.open = false;
-      }}>
-        <summary class="icon-action" aria-label="Session Actions" title="Session Actions">
-          <Ellipsis size={16} aria-hidden="true" />
-        </summary>
-        <div><button disabled={connecting} onclick={close}>Close Session</button></div>
-      </details>
-    {/if}
+    <div class="header-actions">
+      <button class="icon-action" aria-label="Chat History" title="Chat History" aria-pressed={historyVisible}
+        disabled={!project || projectBusy || historyBusy} onclick={toggleHistory}><History size={16} aria-hidden="true" /></button>
+      <button class="icon-action" aria-label="New Chat" title="New Chat"
+        disabled={!project || projectBusy} onclick={newChat}><Plus size={16} aria-hidden="true" /></button>
+    </div>
   </header>
-  {#if session}
-    {@const Mark = session.icon === 'kiro' || session.icon === 'generic' ? null : providerMarks[session.icon]}
-    <div class="session" title={session.project}>
-      <span class="provider-mark" aria-hidden="true">
-        {#if Mark}<Mark size={14} />{:else}{session.icon === 'kiro' ? 'K' : providerInitials(session.name)}{/if}
-      </span>
-      {session.name} · {session.project} · {connecting ? 'Connecting…' : connected ? 'Connected' : 'Disconnected'}
-    </div>
-  {:else}
-    <div class="session setup">
-      {#if providers.length}
-        <label>Provider <select value={selectedProvider?.id} onchange={(event) => provider = event.currentTarget.value}>
-          {#each providers as entry (entry.id)}<option value={entry.id}>{entry.name}</option>{/each}
-        </select></label>
-        {#if project}
-          <button class="icon-action" disabled={projectBusy} aria-label="Start Chat" title="Start Chat" onclick={start}>
-            <Play size={16} aria-hidden="true" />
-          </button>
-        {/if}
-      {:else}
-        <button onclick={onSettings}>Configure Providers…</button>
-      {/if}
-    </div>
-  {/if}
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
-  <div class="transcript" bind:this={transcript}>
-    {#each turns as turn}
-      <article>
-        <strong>{turn.role === 'user' ? 'You' : session?.name ?? 'Agent'}</strong>
-        {#if turn.role === 'assistant'}
-          <MarkdownContent text={turn.text} onLink={openLink} />
-        {:else}
-          <p>{turn.text}</p>
-        {/if}
-      </article>
-    {/each}
-  </div>
-  {#if permissions.length}
-    <div class="permissions" aria-label="Pending approvals">
-      {#each permissions as permission (permission.request)}
-        <div class="permission">
-          <strong>Permission requested</strong>
-          <PermissionDetails params={permission.params} />
-          {#each permission.params.options ?? [] as option (option.optionId)}
-            <button disabled={deciding !== null || cancelling} onclick={() => decide(permission.request, option.optionId)}>{option.name}</button>
-          {/each}
-          <button disabled={deciding !== null} onclick={() => decide(permission.request, null)}>Cancel Request</button>
-        </div>
+  {#if historyVisible}
+    <div class="history" aria-label="Chat History">
+      {#if historyError}<p class="empty" role="alert">{historyError}</p>
+      {:else if historyBusy}<p class="empty">Loading history…</p>
+      {:else if !history.length}<p class="empty">No saved chats for this project.</p>{/if}
+      {#each history as entry (entry.id)}
+        <button disabled={historyBusy || projectBusy} onclick={() => openHistory(entry.id)}>
+          <strong>{entry.name}</strong> {entry.preview}
+        </button>
       {/each}
     </div>
   {/if}
-  {#if session}
-    <form onsubmit={send}>
-      <textarea aria-label="Message to agent" placeholder="Message the agent…" bind:value={draft} disabled={!connected}></textarea>
-      <div>
-        <button disabled={!connected || sending || !draft.trim()}>Send</button>
-        {#if sending}<button type="button" disabled={cancelling} onclick={cancel}>{cancelling ? 'Stopping…' : 'Stop Response'}</button>{/if}
+  {#if tabs.length}
+    <div class="chat-tabs" role="tablist" aria-label="Chats">
+      {#each tabs as tab (tab.id)}
+        <div class="chat-tab" class:active={selected === tab.id} role="presentation">
+          <button class="tab-name" role="tab" id={'agent-tab-' + tab.id} aria-selected={selected === tab.id}
+            aria-controls={'agent-chat-' + tab.id} tabindex={selected === tab.id ? 0 : -1}
+            title={tab.project ? tab.name + ' · ' + tab.project : tab.name}
+            onclick={() => { historyProject = undefined; selected = tab.id; }} onkeydown={(event) => navigateTab(event, tab.id)}>
+            <span>{tab.name}{tabs.some((other) => other.id !== tab.id && other.name === tab.name) ? ' ' + tab.id : ''}</span>
+            {#if tab.pending}<span class="pending" aria-label={tab.pending + ' pending approvals'}>{tab.pending}</span>{/if}
+          </button>
+          <button class="icon-action close" aria-label={'Close ' + tab.name} title={'Close ' + tab.name}
+            disabled={tab.connecting || tab.closing} onclick={() => closeChat(tab)}><X size={13} aria-hidden="true" /></button>
+        </div>
+      {/each}
+    </div>
+    {#each tabs as tab (tab.id)}
+      <div class="chat-view" role="tabpanel" id={'agent-chat-' + tab.id}
+        aria-labelledby={'agent-tab-' + tab.id} hidden={historyVisible || selected !== tab.id}>
+        <AgentChat bind:this={tab.view} {project} {projectBusy} {providers} {timeout}
+          visible={visible && !historyVisible && selected === tab.id} saved={tab.saved} {onSettings}
+          onState={(state) => {
+            tab.name = state.name;
+            tab.pending = state.pending;
+            tab.connecting = state.connecting;
+            tab.project = state.project;
+            tab.sessionId = state.sessionId;
+          }} />
       </div>
-    </form>
+    {/each}
+  {:else if !historyVisible}
+    <p class="empty">Use New Chat to start a conversation.</p>
   {/if}
 </aside>
 
 <style>
+  .header-actions { display: flex; gap: .25rem; }
+  .history { flex: 1; min-height: 0; overflow: auto; }
+  .history button {
+    display: block; width: 100%; padding: .5rem; text-align: start; color: var(--text);
+    background: var(--surface-editor); border: 0; border-bottom: 1px solid var(--border);
+    overflow-wrap: anywhere; font: inherit;
+  }
+  .history button:hover:not(:disabled) { background: var(--hover); }
+
   .agent-panel:not([hidden]) {
     display: flex; flex: 0 0 clamp(14rem, 33%, 27rem); flex-direction: column;
     min-width: 0; min-height: 0; border-left: 1px solid var(--border); background: var(--surface-editor);
   }
-  header, .session, form, .permission, .error { padding: .4rem .5rem; border-bottom: 1px solid var(--border); }
-  header, .setup, form div { display: flex; justify-content: space-between; gap: .35rem; align-items: center; flex-wrap: wrap; }
-  .provider-mark { display: inline-flex; vertical-align: middle; color: var(--accent); }
-  .session { overflow-wrap: anywhere; color: var(--text-secondary); }
-  .transcript { flex: 1; min-height: 0; overflow: auto; }
-  article { padding: .5rem; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
-  article strong { display: block; margin-bottom: .3rem; }
-  p { margin: .25rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .permissions { max-height: 45%; overflow: auto; }
-  .permission { border-inline-start: 3px solid var(--accent); }
-  .error { color: var(--error); margin: 0; }
-  textarea { box-sizing: border-box; width: 100%; min-height: 3.5rem; resize: vertical; }
-  button, select, textarea { color: var(--text); background: var(--surface-editor); border: 1px solid var(--border); font: inherit; }
-  .icon-action {
-    display: grid; place-items: center;
-    width: var(--toolbar-control-size); height: var(--toolbar-control-size);
-    padding: 0; border: 0; border-radius: var(--control-radius);
-    background: transparent; cursor: pointer;
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding-inline: .5rem; min-height: var(--toolbar-height); border-bottom: 1px solid var(--border);
   }
-  .icon-action:hover:not(:disabled) { background: var(--hover); }
-  .icon-action:focus-visible { outline: 2px solid var(--accent); }
-  .session-actions { position: relative; }
-  .session-actions summary::-webkit-details-marker { display: none; }
-  .session-actions div {
-    position: absolute; inset-inline-end: 0; z-index: 1;
-    padding: var(--control-gap); white-space: nowrap;
-    border: 1px solid var(--border); background: var(--surface-panel);
+  .chat-tabs { display: flex; overflow-x: auto; background: var(--surface-chrome); border-bottom: 1px solid var(--border); }
+  .chat-tab {
+    display: flex; align-items: center; min-width: 5.5rem; max-width: 12rem;
+    border-inline-end: 1px solid var(--border);
   }
-  button:disabled { opacity: .6; }
+  .chat-tab.active { background: var(--surface-editor); box-shadow: inset 0 -2px var(--accent); }
+  button { color: var(--text); font: inherit; border: 0; background: transparent; cursor: pointer; }
+  button:disabled { opacity: .42; cursor: default; }
+  button:hover:not(:disabled) { background: var(--hover); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .icon-action { display: grid; place-items: center; width: var(--toolbar-control-size); height: var(--toolbar-control-size); padding: 0; }
+  .close { flex: none; width: 20px; }
+  .tab-name { display: flex; align-items: center; gap: var(--control-gap); min-width: 0; padding: .4rem; }
+  .tab-name span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pending { color: #283441; background: #efc675; padding-inline: .2em; border-radius: 3px; }
+  .chat-view:not([hidden]) { display: flex; flex: 1; min-height: 0; }
+  .empty { padding: .5rem; color: var(--text-secondary); }
   @media (max-width: 700px) {
     .agent-panel:not([hidden]) {
-      position: absolute;
-      z-index: 19;
-      top: 0;
-      right: 0;
-      bottom: 0;
-      width: min(22rem, 78%);
-      box-shadow: -4px 0 12px rgb(0 0 0 / 18%);
+      position: absolute; z-index: 19; inset-block: 0; right: 0;
+      width: min(22rem, 78%); box-shadow: -4px 0 12px rgb(0 0 0 / 18%);
     }
   }
 </style>

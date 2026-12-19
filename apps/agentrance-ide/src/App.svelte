@@ -152,6 +152,7 @@
   let timeout = $state(30);
   let providerError = $state('');
   let AgentPanel = $state.raw<typeof import('./AgentPanel.svelte').default>();
+  let agentPanel = $state.raw<ReturnType<typeof import('./AgentPanel.svelte').default>>();
   let agentVisible = $state(false);
   let pendingPermissions = $state(0);
   let loadingAgent = $state(false);
@@ -180,6 +181,7 @@
     if (!listing || loadingAgent) return;
     if (AgentPanel) {
       agentVisible = !agentVisible;
+      if (agentVisible && pendingPermissions) agentPanel?.revealPending();
       return;
     }
     loadingAgent = true;
@@ -309,7 +311,10 @@
       }
       busy = true;
       try {
-        if (!(await canDiscard())) event.preventDefault();
+        if (!(await canDiscard()) || (agentPanel?.hasLocalChatState() &&
+            !(await invoke<boolean>('confirm_chat_close', { exiting: true })))) {
+          event.preventDefault();
+        }
       } catch (reason) {
         event.preventDefault();
         error = String(reason);
@@ -584,7 +589,7 @@
     {/if}
   </section>
   {#if AgentPanel}
-    <AgentPanel project={listing?.project ?? null} projectBusy={busy} {providers} {timeout}
+    <AgentPanel bind:this={agentPanel} project={listing?.project ?? null} projectBusy={busy} {providers} {timeout}
       visible={agentVisible} onSettings={openSettings}
       onPending={(count) => { pendingPermissions = count; }} />
   {/if}

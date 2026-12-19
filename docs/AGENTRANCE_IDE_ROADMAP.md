@@ -36,6 +36,10 @@ attention first.
 
 ## Extend the workspace
 
+- The chat toolbar opens local transcript history for the selected project.
+  Continue uses the saved session ID with the original provider when it supports
+  ACP resume or load. Verify that a writing session and independent reviewers
+  can be resumed with real providers after restarting the IDE.
 - Bring Agentrance's chat toolbar actions to the IDE with shared command
   handlers and labeled icons. Include previous and next navigation, transcript
   search, bookmarks, and a conversation details panel.

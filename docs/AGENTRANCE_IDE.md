@@ -23,10 +23,17 @@ the IDE to help develop and review its own code.
   4.4 and newer get automatic integration on Unix. Other shells can report
   directory and command status using standard terminal escape sequences.
 - **Tools → Settings** configures ACP providers and response timeout. The
-  **Agent Chat** toolbar button opens one live, project-rooted session.
-  The transcript renders streamed Markdown, and permission requests require
-  an explicit choice. Switching Explorer projects leaves a live session
-  bound to the folder it started in.
+  **Agent Chat** toolbar button opens the chat panel. **New Chat** adds a tab
+  for a separate live, project-rooted session. Tabs retain their transcripts,
+  drafts, and approvals while hidden. The transcript renders streamed Markdown,
+  and permission requests require an explicit choice. Switching Explorer projects
+  leaves each live session bound to the folder it started in. **Chat History**
+  opens saved transcripts for the selected project, even when the provider is
+  unavailable. **Continue** reconnects through the original configured provider
+  when it supports ACP session restore and still has the session. Closing a tab
+  or exiting the IDE ends the live connection. Sent messages and streamed
+  replies are saved in the IDE’s own database. Unsent drafts and pending
+  approvals are kept only in the open tabs.
 - `apps/agentrance` contains the independently installable React application.
   It retains its installed identity and existing history, provider settings,
   and workspace data. Use the installed Stable app for coding and review
