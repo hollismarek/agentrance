@@ -5,6 +5,7 @@
   import { Code, Eye, FolderClosed, FolderOpen, PanelLeft, Save, Terminal as TerminalIcon, MessagesSquare, X } from '@lucide/svelte';
 
   import { parseProviders, type Provider } from '@agentrance/providers';
+  import DockSplit from './DockSplit.svelte';
   import ProviderSettings from './ProviderSettings.svelte';
   import { markdownHeadingSlug, resolveMarkdownLink } from './markdownLinks';
   import { fileIcon } from './fileIcon';
@@ -31,7 +32,7 @@
   onMount(() => {
     const update = () => {
       narrow = narrowLayout.matches;
-      if (narrow) explorerVisible = false;
+      if (narrow) narrowExplorerVisible = false;
     };
     narrowLayout.addEventListener('change', update);
     update();
@@ -40,12 +41,108 @@
 
   function setAppearance(value: Appearance) {
     appearance = value;
+  }
+
+  type WorkspaceLayout = {
+    version: 1;
+    hiddenPanels: ('explorer' | 'terminal' | 'agent')[];
+    tree: {
+      type: 'split';
+      id: 'root';
+      axis: 'horizontal';
+      ratio: number;
+      first: { type: 'panel'; id: 'explorer' };
+      second: {
+        type: 'split';
+        id: 'right';
+        axis: 'horizontal';
+        ratio: number;
+        first: {
+          type: 'split';
+          id: 'center';
+          axis: 'vertical';
+          ratio: number;
+          first: { type: 'panel'; id: 'editor' };
+          second: { type: 'panel'; id: 'terminal' };
+        };
+        second: { type: 'panel'; id: 'agent' };
+      };
+    };
+  };
+  const workspaceLayoutKey = 'agentrance-ide.workspace-layout';
+
+  function defaultWorkspaceLayout(): WorkspaceLayout {
+    return {
+      version: 1,
+      hiddenPanels: ['terminal', 'agent'],
+      tree: {
+        type: 'split', id: 'root', axis: 'horizontal', ratio: 0.26,
+        first: { type: 'panel', id: 'explorer' },
+        second: {
+          type: 'split', id: 'right', axis: 'horizontal', ratio: 0.57,
+          first: {
+            type: 'split', id: 'center', axis: 'vertical', ratio: 0.65,
+            first: { type: 'panel', id: 'editor' },
+            second: { type: 'panel', id: 'terminal' },
+          },
+          second: { type: 'panel', id: 'agent' },
+        },
+      },
+    };
+  }
+
+  function isRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  function readWorkspaceLayout(): WorkspaceLayout {
+    const defaults = defaultWorkspaceLayout();
     try {
-      localStorage.setItem(appearanceKey, value);
+      const raw = localStorage.getItem(workspaceLayoutKey);
+      if (!raw) return defaults;
+      const parsed: unknown = JSON.parse(raw);
+      if (!isRecord(parsed) || parsed.version !== 1 || !isRecord(parsed.tree)) return defaults;
+      const root = parsed.tree;
+      const right = root.second;
+      const center = isRecord(right) ? right.first : null;
+      if (root.type !== 'split' || root.id !== 'root' || root.axis !== 'horizontal' ||
+          !isRecord(root.first) || root.first.type !== 'panel' || root.first.id !== 'explorer' ||
+          !isRecord(right) || right.type !== 'split' || right.id !== 'right' || right.axis !== 'horizontal' ||
+          !isRecord(right.second) || right.second.type !== 'panel' || right.second.id !== 'agent' ||
+          !isRecord(center) || center.type !== 'split' || center.id !== 'center' || center.axis !== 'vertical' ||
+          !isRecord(center.first) || center.first.type !== 'panel' || center.first.id !== 'editor' ||
+          !isRecord(center.second) || center.second.type !== 'panel' || center.second.id !== 'terminal') {
+        return defaults;
+      }
+      const validRatio = (value: unknown, fallback: number) =>
+        typeof value === 'number' && Number.isFinite(value) && value >= 0.1 && value <= 0.9 ? value : fallback;
+      const allowedPanels = new Set(['explorer', 'terminal', 'agent']);
+      const hiddenPanels = Array.isArray(parsed.hiddenPanels)
+        ? [...new Set(parsed.hiddenPanels.filter((id): id is 'explorer' | 'terminal' | 'agent' =>
+          typeof id === 'string' && allowedPanels.has(id)))]
+        : defaults.hiddenPanels;
+      return {
+        version: 1,
+        hiddenPanels,
+        tree: {
+          ...defaults.tree,
+          ratio: validRatio(root.ratio, defaults.tree.ratio),
+          second: {
+            ...defaults.tree.second,
+            ratio: validRatio(right.ratio, defaults.tree.second.ratio),
+            first: {
+              ...defaults.tree.second.first,
+              ratio: validRatio(center.ratio, defaults.tree.second.first.ratio),
+            },
+          },
+        },
+      };
     } catch {
-      // Keep the choice for this window if persistence is unavailable.
+      return defaults;
     }
   }
+
+  let workspaceLayout = $state(readWorkspaceLayout());
 
   type Entry = { name: string; directory: boolean };
   type Listing = { project: string; entries: Entry[]; partial: boolean };
@@ -67,7 +164,12 @@
   let activePath = $state('');
   let dirty = $derived(file !== null && file.text !== file.savedText);
   let isMarkdown = $derived(file !== null && /\.(md|markdown)$/i.test(file.path));
-  let explorerVisible = $state(true);
+  let narrowExplorerVisible = $state(false);
+  let explorerVisible = $derived(narrow
+    ? narrowExplorerVisible
+    : !workspaceLayout.hiddenPanels.includes('explorer'));
+  let agentVisible = $derived(!workspaceLayout.hiddenPanels.includes('agent'));
+  let terminalVisible = $derived(!workspaceLayout.hiddenPanels.includes('terminal'));
   let closingPaths = $state(new Set<string>());
 
   async function toggleMarkdownPreview() {
@@ -147,13 +249,15 @@
   let toolsMenuButton: HTMLElement;
   let settingsDialog: HTMLDialogElement;
   let settingsOpen = $state(false);
+  let settingsStartAppearance = $state<Appearance>('system');
+  let settingsSaved = false;
+  let settingsSaving = $state(false);
 
   let providers = $state<Provider[]>([]);
   let timeout = $state(30);
   let providerError = $state('');
   let AgentPanel = $state.raw<typeof import('./AgentPanel.svelte').default>();
   let agentPanel = $state.raw<ReturnType<typeof import('./AgentPanel.svelte').default>>();
-  let agentVisible = $state(false);
   let pendingPermissions = $state(0);
   let loadingAgent = $state(false);
 
@@ -169,25 +273,77 @@
     }).catch((reason) => { providerError = String(reason); });
   });
 
-  function saveProviders(values: Provider[], minutes: number) {
-    providers = values;
+  function restoreSetting(key: string, value: string | null) {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  }
+
+  function restoreSettingsStorage(
+    previousAppearance: string | null,
+    previousTimeout: string | null,
+    reason: unknown,
+  ) {
+    try {
+      restoreSetting(appearanceKey, previousAppearance);
+      restoreSetting('agentrance-ide.response-timeout', previousTimeout);
+    } catch (restoreReason) {
+      throw new Error(`Settings save failed (${String(reason)}); preference rollback failed (${String(restoreReason)}).`);
+    }
+    throw reason;
+  }
+
+  async function saveSettings(values: Provider[], minutes: number) {
+    const previousAppearance = localStorage.getItem(appearanceKey);
+    const previousTimeout = localStorage.getItem('agentrance-ide.response-timeout');
+    try {
+      localStorage.setItem(appearanceKey, appearance);
+      localStorage.setItem('agentrance-ide.response-timeout', String(minutes));
+    } catch (reason) {
+      restoreSettingsStorage(previousAppearance, previousTimeout, reason);
+    }
+    if (values.length) {
+      try {
+        await invoke('save_ide_providers', { raw: JSON.stringify(values, null, 2) });
+      } catch (reason) {
+        restoreSettingsStorage(previousAppearance, previousTimeout, reason);
+      }
+      providers = values;
+      providerError = '';
+    }
     timeout = minutes;
-    providerError = '';
-    try { localStorage.setItem('agentrance-ide.response-timeout', String(minutes)); }
-    catch { /* Keep the timeout for this window. */ }
+    settingsSaved = true;
+    settingsDialog.close();
+  }
+
+  function closeSettings() {
+    if (settingsSaving) return;
+    settingsDialog.close();
+  }
+
+  function cancelSettingsClose(event: Event) {
+    if (settingsSaving) event.preventDefault();
+  }
+
+  function settingsClosed() {
+    if (!settingsSaved) appearance = settingsStartAppearance;
+    settingsOpen = false;
+    settingsSaved = false;
+    settingsSaving = false;
+    toolsMenuButton.focus();
   }
 
   async function toggleAgent() {
-    if (!listing || loadingAgent) return;
+    if (loadingAgent || (!listing && !(AgentPanel && agentVisible))) return;
     if (AgentPanel) {
-      agentVisible = !agentVisible;
-      if (agentVisible && pendingPermissions) agentPanel?.revealPending();
+      const show = !agentVisible;
+      setPanelVisible('agent', show);
+      if (show && pendingPermissions) agentPanel?.revealPending();
       return;
     }
     loadingAgent = true;
     try {
       AgentPanel = (await import('./AgentPanel.svelte')).default;
-      agentVisible = true;
+      setPanelVisible('agent', true);
     } catch (reason) {
       error = String(reason);
     } finally {
@@ -197,13 +353,31 @@
 
   function openSettings() {
     toolsMenuOpen = false;
+    settingsStartAppearance = appearance;
+    settingsSaved = false;
     settingsDialog.showModal();
     settingsOpen = true;
   }
 
+  function persistWorkspaceLayout() {
+    try {
+      localStorage.setItem(workspaceLayoutKey, JSON.stringify(workspaceLayout));
+    } catch (reason) {
+      error = String(reason);
+    }
+  }
+
+  function setPanelVisible(panel: 'explorer' | 'terminal' | 'agent', visible: boolean) {
+    workspaceLayout.hiddenPanels = visible
+      ? workspaceLayout.hiddenPanels.filter((id) => id !== panel)
+      : [...new Set([...workspaceLayout.hiddenPanels, panel])];
+    persistWorkspaceLayout();
+  }
+
   function toggleExplorer() {
     viewMenuOpen = false;
-    explorerVisible = !explorerVisible;
+    if (narrow) narrowExplorerVisible = !narrowExplorerVisible;
+    else setPanelVisible('explorer', !explorerVisible);
   }
 
   async function closeFile(path: string) {
@@ -278,19 +452,29 @@
   }
 
   let TerminalPanel = $state.raw<typeof import('./TerminalPanel.svelte').default>();
-  let terminalVisible = $state(false);
   let loadingTerminal = $state(false);
+
+  onMount(() => {
+    if (agentVisible) {
+      void import('./AgentPanel.svelte').then((module) => { AgentPanel = module.default; })
+        .catch((reason) => { error = String(reason); });
+    }
+    if (terminalVisible) {
+      void import('./TerminalPanel.svelte').then((module) => { TerminalPanel = module.default; })
+        .catch((reason) => { error = String(reason); });
+    }
+  });
 
   async function toggleTerminal() {
     if (loadingTerminal) return;
     if (terminalVisible || TerminalPanel) {
-      terminalVisible = !terminalVisible;
+      setPanelVisible('terminal', !terminalVisible);
       return;
     }
     loadingTerminal = true;
     try {
       TerminalPanel = (await import('./TerminalPanel.svelte')).default;
-      terminalVisible = true;
+      setPanelVisible('terminal', true);
     } catch (reason) {
       error = String(reason);
     } finally {
@@ -494,13 +678,13 @@
       </button>
     {/each}
     <button class="icon-button" aria-label="Terminal" aria-pressed={terminalVisible}
-      title="Toggle Terminal" disabled={!listing || loadingTerminal} onclick={toggleTerminal}>
+      title="Toggle Terminal" disabled={(!listing && !terminalVisible) || loadingTerminal} onclick={toggleTerminal}>
       <TerminalIcon size={16} aria-hidden="true" />
     </button>
     <button class="icon-button agent-toggle" aria-label={pendingPermissions
       ? 'Agent Chat, ' + pendingPermissions + ' pending approvals' : 'Agent Chat'}
       aria-pressed={agentVisible} title={listing ? 'Toggle Agent Chat' : 'Open a project to use Agent Chat'}
-      disabled={!listing || loadingAgent} onclick={toggleAgent}>
+      disabled={(!listing && !agentVisible) || loadingAgent} onclick={toggleAgent}>
       <MessagesSquare size={16} aria-hidden="true" />
       {#if pendingPermissions}<span class="approval-count" aria-hidden="true">{pendingPermissions}</span>{/if}
     </button>
@@ -510,7 +694,12 @@
 {#if error}<p class="workspace-error" role="alert">{error}</p>{/if}
 
 <main class:narrow>
-  <aside aria-labelledby="explorer" aria-busy={busy} hidden={!explorerVisible}>
+  <DockSplit axis="horizontal" label="Resize Explorer panel" firstMin={180}
+    secondMin={(terminalVisible ? 346 : 240) + (agentVisible ? 246 : 0)}
+    bind:ratio={workspaceLayout.tree.ratio} firstVisible={explorerVisible} secondVisible={true}
+    onResizeEnd={persistWorkspaceLayout}>
+    {#snippet first()}
+      <aside aria-labelledby="explorer" aria-busy={busy} hidden={!explorerVisible}>
     <h2 id="explorer">Explorer</h2>
     {#if listing}
       <p class="project" title={listing.project}>{listing.project.split(/[\\/]/).filter(Boolean).at(-1) ?? listing.project}</p>
@@ -523,8 +712,19 @@
     {:else}
       <p>Open a local folder to browse its files.</p>
     {/if}
-  </aside>
-  <section class="workspace" aria-label="Editor">
+      </aside>
+    {/snippet}
+    {#snippet second()}
+      <DockSplit axis="horizontal" label="Resize Agent Chat panel"
+        firstMin={terminalVisible ? 346 : 240} secondMin={240}
+        bind:ratio={workspaceLayout.tree.second.ratio} firstVisible={true}
+        secondVisible={agentVisible} onResizeEnd={persistWorkspaceLayout}>
+        {#snippet first()}
+          <DockSplit axis="vertical" label="Resize Terminal panel" firstMin={220} secondMin={120}
+            bind:ratio={workspaceLayout.tree.second.first.ratio} firstVisible={true}
+            secondVisible={terminalVisible} onResizeEnd={persistWorkspaceLayout}>
+            {#snippet first()}
+              <section class="workspace" aria-label="Editor">
     <div class="editor-area">
       {#if openFiles.length}
         <div class="document-tabs" role="tablist" aria-label="Open files">
@@ -584,36 +784,58 @@
         <p class="empty">Select a file in Explorer to edit it.</p>
       {/if}
     </div>
-    {#if TerminalPanel}
-      <TerminalPanel project={listing?.project ?? null} visible={terminalVisible} {theme} />
-    {/if}
-  </section>
-  {#if AgentPanel}
-    <AgentPanel bind:this={agentPanel} project={listing?.project ?? null} projectBusy={busy} {providers} {timeout}
-      visible={agentVisible} onSettings={openSettings}
-      onPending={(count) => { pendingPermissions = count; }} />
-  {/if}
+              </section>
+            {/snippet}
+            {#snippet second()}
+              {#if TerminalPanel}
+                <TerminalPanel project={listing?.project ?? null} visible={terminalVisible} {theme} />
+              {/if}
+            {/snippet}
+          </DockSplit>
+        {/snippet}
+        {#snippet second()}
+          {#if AgentPanel}
+            <AgentPanel bind:this={agentPanel} project={listing?.project ?? null} projectBusy={busy} {providers} {timeout}
+              visible={agentVisible} onSettings={openSettings}
+              onPending={(count) => { pendingPermissions = count; }} />
+          {/if}
+        {/snippet}
+      </DockSplit>
+    {/snippet}
+  </DockSplit>
 </main>
 
-<dialog bind:this={settingsDialog} aria-labelledby="settings-title" onclose={() => {
-  settingsOpen = false;
-  toolsMenuButton.focus();
-}}>
-  <h2 id="settings-title">Settings</h2>
-  <div class="setting-row">
-    <label for="appearance">Appearance</label>
-    <select id="appearance" value={appearance} onchange={(event) =>
-      setAppearance(event.currentTarget.value as Appearance)}>
-      <option value="system">System</option>
-      <option value="light">Light</option>
-      <option value="dark">Dark</option>
-    </select>
+<dialog bind:this={settingsDialog} aria-labelledby="settings-title"
+  oncancel={cancelSettingsClose} onclose={settingsClosed}>
+  <div class="settings-titlebar">
+    <h2 id="settings-title">Settings</h2>
+    <button class="settings-close" type="button" aria-label="Close Settings"
+      title="Close Settings" disabled={settingsSaving} onclick={closeSettings}>
+      <X size={16} aria-hidden="true" />
+    </button>
   </div>
-  {#if providerError}<p class="error" role="alert">{providerError}</p>{/if}
-  <ProviderSettings initial={providers} {timeout} open={settingsOpen} onSave={saveProviders} />
-  <form method="dialog">
-    <button class="settings-done">Done</button>
-  </form>
+  <div class="settings-content">
+    <div class="setting-row">
+      <label for="appearance">Appearance</label>
+      <select id="appearance" value={appearance} onchange={(event) =>
+        setAppearance(event.currentTarget.value as Appearance)}>
+        <option value="system">System</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+    </div>
+    {#if providerError}<p class="error" role="alert">{providerError}</p>{/if}
+    <ProviderSettings initial={providers} {timeout} open={settingsOpen}
+      onSave={saveSettings} onSavingChange={(saving) => { settingsSaving = saving; }} />
+  </div>
+  <div class="settings-footer">
+    <button class="settings-save" type="submit" form="provider-settings" disabled={settingsSaving}>
+      {settingsSaving ? 'Saving…' : 'Save'}
+    </button>
+    <button class="settings-cancel" type="button" disabled={settingsSaving} onclick={closeSettings}>
+      Cancel
+    </button>
+  </div>
 </dialog>
 
 <style>
@@ -629,28 +851,52 @@
     box-sizing: border-box;
     width: min(38rem, calc(100% - 2rem));
     max-height: 85vh;
-    padding: 1rem;
+    padding: 0;
     color: var(--text);
     background: var(--surface-panel);
     border: 1px solid var(--border);
     border-radius: var(--control-radius);
   }
+  dialog[open] { display: flex; flex-direction: column; }
   dialog::backdrop { background: rgb(0 0 0 / 45%); }
+  .settings-titlebar, .settings-footer {
+    display: flex;
+    flex: none;
+    align-items: center;
+    padding: .5rem .75rem;
+    background: var(--surface-chrome);
+  }
+  .settings-titlebar { justify-content: space-between; border-bottom: 1px solid var(--border); }
+  .settings-footer { justify-content: flex-end; gap: .5rem; border-top: 1px solid var(--border); }
+  .settings-content { flex: 1; min-height: 0; overflow-y: auto; padding: .75rem; }
+  .settings-close {
+    display: grid;
+    place-items: center;
+    flex: none;
+    box-sizing: border-box;
+    width: var(--toolbar-control-size);
+    height: var(--toolbar-control-size);
+    padding: 0;
+    border: 0;
+    border-radius: var(--control-radius);
+    background: transparent;
+  }
+  .settings-close:hover:not(:disabled) { background: var(--hover); }
   .setting-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 1rem;
-    padding-block: 1rem;
+    padding-bottom: .75rem;
   }
   .setting-row select { padding: .25rem .4rem; }
-  dialog > form { display: flex; justify-content: flex-end; margin-top: .5rem; }
-  .settings-done {
+  .settings-footer button {
     background: var(--button-surface);
     padding: .3rem .7rem;
     border: 1px solid var(--border);
     border-radius: var(--control-radius);
   }
+  .settings-footer .settings-save { background: var(--accent); color: var(--surface-editor); }
   details { position: relative; }
   summary { list-style: none; cursor: pointer; padding: .2rem .55rem; }
   summary::-webkit-details-marker { display: none; }
@@ -696,12 +942,12 @@
   .icon-button:disabled { opacity: .32; cursor: not-allowed; }
   main { position: relative; flex: 1; min-height: 0; display: flex; }
   aside {
-    flex: 0 0 clamp(12rem, 26%, 22rem);
+    flex: 1;
+    width: 100%;
     box-sizing: border-box;
     overflow: auto;
     padding: .9rem;
     background: var(--surface-panel);
-    border-right: 1px solid var(--border);
   }
   .project { margin: .8rem 0 .25rem; font-weight: 600; overflow-wrap: anywhere; }
   .entry { border: 0; background: transparent; overflow-wrap: anywhere; }
@@ -788,10 +1034,6 @@
     border-bottom: 1px solid var(--border);
     color: var(--error);
     background: var(--surface-panel);
-  }
-
-  @media (max-width: 900px) {
-    aside { flex-basis: clamp(9rem, 22%, 11rem); }
   }
 
   @media (max-width: 700px) {

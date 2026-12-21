@@ -6,11 +6,12 @@
     type Provider, type ProviderForm, type ProviderIcon,
   } from '@agentrance/providers';
 
-  let { initial, timeout, open, onSave }: {
+  let { initial, timeout, open, onSave, onSavingChange }: {
     initial: Provider[];
     timeout: number;
     open: boolean;
-    onSave: (providers: Provider[], timeout: number) => void;
+    onSave: (providers: Provider[], timeout: number) => Promise<void>;
+    onSavingChange: (saving: boolean) => void;
   } = $props();
   let forms = $state<ProviderForm[]>([]);
   let minutes = $state(30);
@@ -20,10 +21,15 @@
   let scanning = $state(false);
   let saving = $state(false);
   let feedback = $state('');
+  let wasOpen = false;
 
   $effect.pre(() => {
-    forms = initial.map(toProviderForm);
-    minutes = timeout;
+    if (open && !wasOpen) {
+      forms = initial.map(toProviderForm);
+      minutes = timeout;
+      feedback = '';
+    }
+    wasOpen = open;
   });
 
   $effect(() => {
@@ -51,21 +57,26 @@
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (saving) return;
+    if (!forms.length && initial.length) {
+      feedback = 'Add at least one provider before saving.';
+      return;
+    }
     saving = true;
+    onSavingChange(true);
+    feedback = '';
     try {
-      const providers = providersFromForms(forms, false);
-      await invoke('save_ide_providers', { raw: JSON.stringify(providers, null, 2) });
-      onSave(providers, minutes);
-      feedback = 'Provider settings saved.';
+      const providers = forms.length ? providersFromForms(forms, false) : [];
+      await onSave(providers, minutes);
     } catch (error) {
       feedback = String(error);
     } finally {
       saving = false;
+      onSavingChange(false);
     }
   }
 </script>
 
-<form onsubmit={save}>
+<form id="provider-settings" onsubmit={save}>
   <h3>Providers</h3>
   <p>Sessions start in the project selected in Explorer. Sign in through your provider’s CLI.</p>
   <label>Response timeout (minutes) <input type="number" min="1" max="1440" required bind:value={minutes} /></label>
@@ -110,7 +121,6 @@
       <button type="button" onclick={() => forms.splice(index, 1)}>Remove provider</button>
     </fieldset>
   {/each}
-  <button disabled={!forms.length || saving}>Save Provider Settings</button>
   {#if feedback}<p role="status">{feedback}</p>{/if}
 </form>
 

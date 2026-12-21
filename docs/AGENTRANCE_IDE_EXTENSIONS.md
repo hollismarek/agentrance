@@ -48,6 +48,21 @@ Use DAP for debugger traffic and LSP where a language server is available.
 Keep both behind the host so they can evolve independently from the extension
 protocol. [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/overview.html)
 
+The first protocol must define:
+
+- manifest and host API semantic versions, plus a negotiated capability set;
+- request IDs, monotonic event sequence numbers and delivery ordering;
+- cancellation requests and acknowledgements;
+- structured error codes, human-readable diagnostics and retryability;
+- maximum message and stream payload sizes;
+- worker stdout framing and invalid-message handling;
+- stale-result rules using project ID and revision tags;
+- response behavior after project close, worker crash and host restart.
+
+The host rejects unknown capabilities rather than silently treating a missing
+field as success. It may discard stale notifications but must report a terminal
+worker failure or an invalid protocol state to the affected project UI.
+
 One possible sequence for the first extension:
 
 1. The user selects a folder. The host finds a supported solution or project
@@ -76,6 +91,10 @@ One possible sequence for the first extension:
   sandbox. Enable only approved workers, and require a trusted project before a
   worker evaluates project configuration or runs its tools. Keep extension
   actions separate from ACP approvals.
+- **Capabilities.** A worker manifest lists discovery, file read, file write,
+  process execution, diagnostic, task and debug capabilities separately.
+  The IDE asks for consent at activation or before a consequential grant.
+  Granting project-tree membership never grants read or write access.
 - **File boundaries.** Treat an extension's source locations as requests to
   open files through the IDE's normal file access checks. Linked project files
   outside the workspace require explicit user authorization. A tree item
@@ -102,6 +121,10 @@ One possible sequence for the first extension:
    project type to identify what is reusable. Add public packaging, signing,
    extension management, and any new contribution types after the core
    interfaces and trust model have been exercised.
+
+At every milestone, verify fake-worker success, cancellation, stale responses,
+invalid protocol messages, worker crash and restart. Keep native Windows and
+Linux behavior in separate pass/fail records.
 
 Use fake workers and protocol fixtures on every development platform.
 Validate Windows tool discovery, builds, debugging, and process cleanup in

@@ -64,3 +64,16 @@ completion, diagnostics, and Go to Definition in evaluated project context.
 Prioritize test discovery and debugging, designers, IIS Express, and
 project-file editing according to what the user needs to leave Visual Studio.
 Keep native Windows acceptance pending until a machine is available.
+
+## Native acceptance matrix
+
+| Area | Linux prototype | Native Windows acceptance |
+|---|---|---|
+| Project tree | Evaluate SDK-style C# and VB membership with `dotnet`/MSBuild | Same membership against a real mixed-language solution |
+| Restore/build | Build portable SDK-style projects | Restore and build selected configuration and platform |
+| Debug | Feasibility only if a compatible adapter exists | Framework 4.7.2 launch/attach, breakpoints and locals |
+| Processes | Verify worker crash/restart and task cancellation | Verify target Stop and detach behavior |
+| Data | Separate fake-worker fixtures | Real solution, tools, credentials and native output |
+
+The result must distinguish **build passed**, **native UI verified**,
+**native process behavior verified**, and **not available on this machine**.

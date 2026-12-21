@@ -73,3 +73,18 @@ identifier, dev URL, capability files, and frontend hooks. Evaluate WebView
 inspection, Rust language services via rust-analyzer, and Rust debugging
 through a compatible adapter as distinct follow-ups. Verify native behavior
 and cleanup on other platforms as those environments become available.
+
+## Lifecycle acceptance matrix
+
+| Operation | Required result |
+|---|---|
+| Hide task output or move its view | Preserve task and process state |
+| Stop or Restart | Affect only the selected app run and its managed descendants |
+| Switch focused app | Preserve existing task identity and output |
+| Close project | Cancel pending work; stop or explicitly detach owned processes |
+| IDE exit | Stop owned runs or confirm an explicit detach policy before exit |
+| Compiler diagnostic | Open the exact source line and attach only reviewed context to a chat |
+
+Attach action review must show the workspace, app, task, source location and
+selected excerpt. No task or diagnostic is sent to an agent merely by clicking
+a source link or moving a view.

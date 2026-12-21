@@ -5,44 +5,117 @@
 orders the work and can change as native testing and review reveal what needs
 attention first.
 
-## Next increment
+## Status and sequencing rules
 
-1. Keep the inline Explorer, native folder picker, and lazy-loaded Monaco.
-2. Move the shell's theme and density tokens into the HTML-linked stylesheet.
-   Add persistent System, Light, and Dark preferences and apply the resolved
-   theme to Monaco without recreating the open model.
-3. Replace the repeated in-window product heading and large buttons with
-   compact chrome. Start the command registry and menu with the existing Open
+- **Completed**: present in the current repository and expected to retain
+  existing tests and behavior.
+- **In progress**: started, but not yet complete against an acceptance gate.
+- **Next**: the next work in a dependency-ordered phase.
+- **Future**: not required until explicitly promoted to Next.
+
+A phase advances only after its acceptance gate passes: relevant unit and
+native tests, process cleanup, project-root and approval invariants, and
+standalone Agentrance isolation. A native build alone is not native validation.
+Native platform gates are scoped by feature: a deferred macOS or Windows check
+may prevent claiming support on that platform without blocking Linux-verifiable
+work in the same feature area or unrelated work.
+
+## Completed foundations
+
+- Svelte/TypeScript frontend and Tauri 2/Rust shell with native project selection.
+- UTF-8 Monaco editing, save commands, Markdown preview work, and project-root
+  browsing.
+- Document tabs that preserve Monaco models and per-file view state, plus
+  per-chat provider and model selection.
+- Project-rooted terminal with shell integration and active-session preservation.
+- ACP provider configuration, live and restorable chat tabs, streamed Markdown,
+  saved transcripts, explicit permissions, and chat history.
+- Shared ACP, provider, and project Rust crates; separate IDE and standalone
+  Agentrance application identities and data directories.
+- Light, dark, and system appearance plus Monaco and terminal theme application.
+
+These entries define regression baselines for later work rather than new scope.
+
+## Next increment (Next)
+
+1. Define and implement the first user-customizable canvas described in
+   [the design guide](AGENTRANCE_IDE_DESIGN.md#first-user-customizable-canvas-proposed):
+   Explorer left/right, an empty canvas by default, toolbar-driven view opening,
+   tab grouping, edge-drop splits with previews, and keyboard-accessible move
+   commands. Do not treat the current fixed editor/chat/terminal split tree as
+   the target layout.
+2. Keep the native folder picker and lazy-loaded Monaco.
+3. Restore the Agentrance chat niceties before Changed Files or other
+   lower-priority workspace features:
+   - Reuse Agentrance attachment handling and provider capability checks for a
+     file picker and paste input. Review attached paths and contents before send.
+   - Add quick copy actions for prompts and answers, previous/next turn
+     navigation, and persistent transcript bookmarks.
+   - Show system notifications for background chats that complete or await
+     attention. Activation opens the specific chat; pending approvals take
+     precedence. Continue to require an explicit approval decision in the app.
+   - Add a compact conversation details or provider-session view using the
+     available provider and model data.
+4. Replace the repeated in-window product heading and large buttons with
+   compact chrome. Complete the command registry and menu from existing Open
    Folder and Save actions. Share handlers and enablement with toolbar buttons
    and shortcuts.
-4. Verify the shell in the native Tauri window at normal and narrow widths, in
+5. Verify the shell in the native Tauri window at normal and narrow widths, in
    both themes, with a file open. Check readable text, full-height panels,
    keyboard focus, and preservation of unsaved edits when appearance changes.
 
-## Complete the first vertical slice
+**Acceptance gate:** theme changes preserve Monaco models and view state;
+menus, toolbar buttons and shortcuts invoke the same command registry;
+standalone Agentrance behavior and data isolation are unchanged; and Linux,
+macOS and Windows native behavior is classified as verified or untested
+separately. Chat parity proceeds on supported Linux/native combinations while
+platform-specific notification or provider behavior remains a separately
+reported verification gap.
+
+**Canvas acceptance gate:** the Explorer starts on the left and can move to the
+right without disturbing the canvas. The canvas starts empty; toolbar actions
+open or focus files, chats and terminal views there. The Chat picker can create
+a chat, open one not already shown, and reach saved history. Dragging a tab
+into a group joins it; dragging to an edge creates a previewed split. The same
+move/split operations are available through keyboard-accessible commands.
+Moving or hiding views preserves editor state, live chat work and terminal
+processes. Verify the default and custom layouts at normal and narrow widths.
+
+Chat parity is complete only when supported attachments work through both
+picker and paste without bypassing provider capability checks, prompt and
+answer copy actions work, previous/next navigation and bookmarks survive
+reopening the transcript, and background attention or completion notifications
+activate the correct chat. Notification delivery and native activation may be
+platform-verified separately from core chat behavior.
+
+## Complete the first vertical slice (In progress)
 
 - Harden the project-rooted terminal. Verify on Windows that Stop Terminal and
   app exit clean up long-running child commands and their descendants.
   Evaluate a Windows job object if closing the PTY leaves children running.
   Add platform-appropriate terminal copy and paste shortcuts while preserving
   shell interrupt and other control keys.
-- Add a project-rooted ACP session with streamed output and explicit
-  permission decisions. Render Markdown in the chat transcript from the
-  first version, including fenced code blocks, lists, and links. Build the
-  Markdown renderer for reuse by file previews from the start. Give the
-  panel a view that can be hosted in the workspace as layout capabilities grow.
 - Test the full workflow in a disposable project, including save conflicts,
   project changes, and terminal and agent process cleanup.
 
-## Extend the workspace
+**Acceptance gate:** switching projects cannot redirect saves or process roots;
+unsaved edits require explicit confirmation before discard; Stop, tab close,
+project close and app exit have independently tested process outcomes; terminal
+descendants and agents are cleaned up; and permission decisions remain explicit
+and cannot be replayed. The Windows terminal gate applies when claiming Windows
+terminal support. Linux-verifiable terminal behavior and chat work may proceed
+before native Windows verification is available.
 
-- The chat toolbar opens local transcript history for the selected project.
-  Continue uses the saved session ID with the original provider when it supports
-  ACP resume or load. Verify that a writing session and independent reviewers
-  can be resumed with real providers after restarting the IDE.
+## Extend the workspace (Future)
+
+- Extend the existing chat history and Continue experience with transcript
+  search, bookmarks, and real-provider verification after restarting the IDE.
 - Bring Agentrance's chat toolbar actions to the IDE with shared command
   handlers and labeled icons. Include previous and next navigation, transcript
   search, bookmarks, and a conversation details panel.
+- After the chat-parity increment, add Changed Files and Git diff review:
+  staged, unstaged and baseline-relative diffs, individual file navigation,
+  refresh behavior, and links from diff locations into the editor.
 - Let Monaco handle large UTF-8 files without an IDE-imposed size cap.
   Revisit this if real projects expose memory or responsiveness problems.
 - Add read-only file viewing after the first vertical slice, ahead of expanded
@@ -59,16 +132,19 @@ attention first.
   encodings such as Windows-1252 and Shift_JIS. Preserve the original encoding
   and BOM on save. Offer an explicit conversion if an edit cannot be represented
   in the original encoding.
-- Introduce document tabs and preserve models and view state when switching.
-- Add resizable and collapsible regions, component placement and layout
-  persistence.
-- Add relocation, tab grouping, nested splits, maximize and restore, and
-  optional layout presets.
+- Integrate existing document and chat views into shared canvas tab groups.
+- Add maximize and restore and optional layout presets to the user-created
+  canvas. Keep layout persistence versioned and tolerant of missing or future
+  components; do not extend the current fixed editor/chat/terminal split tree.
 - Evaluate detached windows and multi-monitor support once component state
   survives moves within the main window.
 
+**Acceptance gate:** moving, hiding and restoring components preserve models,
+drafts, terminal processes, agent streams and pending approvals; layout restore
+does not restart processes; layout reset does not discard component state.
 
-## Extensions
+
+## Extensions (Future)
 
 - Add the [extension framework](AGENTRANCE_IDE_EXTENSIONS.md) incrementally,
   starting with project-tree contributions and a versioned out-of-process host.
@@ -82,7 +158,7 @@ attention first.
   Agentrance monorepo to verify app selection, development runs, clickable
   build diagnostics, and sending task context to an agent.
 
-## Agentrance Remote Companion
+## Agentrance Remote Companion (Future)
 
 Build a shared web companion for Agentrance and Agentrance IDE. The desktop
 app remains the host for agent sessions and, in the IDE, project files and
@@ -109,3 +185,9 @@ tools. A paired browser can connect to that host and pick up existing work.
   in the spirit of code-server. Add session management, then IDE project
   browsing, editing, and terminal access as separate capabilities. The desktop
   host continues to own provider credentials, workspace state, and processes.
+
+**Security acceptance gate:** pairing, CSRF, replay, stale decisions,
+revocation, host-credential rotation and browser-origin enforcement are tested;
+each browser view can only invoke explicitly granted capabilities; one
+authoritative approval result is broadcast to all views; and audit logs exclude
+credentials and prompt contents.

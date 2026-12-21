@@ -13,10 +13,14 @@
       options?: { optionId: string; name: string }[];
     };
   };
+  type Selection = { current: string | null; choices: { id: string; name: string }[] };
+  type AgentState = { revision: number; selection: Selection | null; model: Selection | null };
   type ChatEvent = { kind: 'delta'; data: string }
     | { kind: 'permission'; data: Permission }
     | { kind: 'permission_resolved'; data: Pick<Permission, 'request'> }
     | { kind: 'permissions_cleared' }
+    | { kind: 'agent_state'; data: AgentState }
+    | { kind: 'selection_error'; data: string }
     | { kind: 'history_error'; data: string }
     | { kind: 'disconnected' };
   type Turn = { role: 'user' | 'assistant'; text: string };
@@ -31,7 +35,7 @@
     visible: boolean;
     saved?: SavedTranscript;
     onSettings: () => void;
-    onState: (state: { name: string; pending: number; connecting: boolean; project?: string; sessionId?: string }) => void;
+    onState: (state: { name: string; pending: number; project?: string; sessionId?: string }) => void;
   } = $props();
 
   let provider = $state('');
@@ -49,6 +53,9 @@
   let closing = $state(false);
   let cancelling = $state(false);
   let connected = $state(false);
+  let agentState = $state<AgentState>();
+  let changingSelection = $state(false);
+  let selectionWarning = $state('');
   let historyError = $state('');
   let transcript: HTMLDivElement;
 
@@ -62,7 +69,7 @@
 
   loadInitialTranscript(untrack(() => saved));
   $effect(() => onState({
-    name: session?.name ?? 'New Chat', pending: permissions.length, connecting,
+    name: session?.name ?? 'New Chat', pending: permissions.length,
     project: session?.project, sessionId: session?.id,
   }));
 
@@ -85,6 +92,8 @@
     connecting = true;
     error = '';
     permissions = [];
+    agentState = undefined;
+    selectionWarning = '';
     const events = new Channel<ChatEvent>();
     events.onmessage = (event) => {
       if (session?.id !== id) return;
@@ -99,6 +108,10 @@
         permissions = permissions.filter((permission) => permission.request !== request);
       } else if (event.kind === 'permissions_cleared') {
         permissions = [];
+      } else if (event.kind === 'agent_state') {
+        applyAgentState(event.data);
+      } else if (event.kind === 'selection_error') {
+        selectionWarning = 'Could not save agent or model preferences: ' + event.data;
       } else if (event.kind === 'history_error') {
         historyError = 'Could not save part of this transcript: ' + event.data;
       } else {
@@ -108,14 +121,39 @@
       }
     };
     try {
-      await invoke('open_chat', { id, providerId, expectedProject: project, events, resume });
+      const result = await invoke<{ state: AgentState; warnings: string[] }>(
+        'open_chat', { id, providerId, expectedProject: project, events, resume },
+      );
+      if (session?.id !== id) return;
+      applyAgentState(result.state);
+      if (result.warnings.length) selectionWarning = result.warnings.join(' ');
       connected = !error;
     } catch (reason) {
+      if (session?.id !== id) return;
       error = String(reason);
       permissions = [];
       if (!resume) session = undefined;
     } finally {
       connecting = false;
+    }
+  }
+
+  function applyAgentState(next: AgentState) {
+    if (!agentState || next.revision >= agentState.revision) agentState = next;
+  }
+
+  async function changeSelection(control: HTMLSelectElement, selection: Selection, model: boolean) {
+    const choice = control.value;
+    control.value = selection.current ?? '';
+    if (!session || !connected || sending || closing || changingSelection || choice === selection.current) return;
+    changingSelection = true;
+    selectionWarning = '';
+    try {
+      await invoke('set_chat_selection', { id: session.id, choice, model });
+    } catch (reason) {
+      selectionWarning = String(reason);
+    } finally {
+      changingSelection = false;
     }
   }
 
@@ -127,7 +165,7 @@
 
   async function send(event: SubmitEvent) {
     event.preventDefault();
-    if (!session || !connected || sending || closing || !draft.trim()) return;
+    if (!session || !connected || sending || closing || changingSelection || !draft.trim()) return;
     const { id } = session;
     const text = draft;
     const pendingIndex = turns.length;
@@ -176,7 +214,7 @@
   }
 
   export async function requestClose(): Promise<boolean> {
-    if (connecting || closing) return false;
+    if (closing || changingSelection) return false;
     closing = true;
     try {
       if (hasLocalChatState() &&
@@ -220,11 +258,6 @@
         {#if Mark}<Mark size={14} />{:else}{icon === 'kiro' ? 'K' : providerInitials(session.name)}{/if}
       </span>
       {session.name} · {session.project} · {connecting ? 'Connecting…' : connected ? 'Connected' : 'History'}
-      {#if !connected && !connecting}
-        <button type="button" disabled={!sessionProvider || project !== session.project || projectBusy || sending || closing}
-          title={!sessionProvider ? 'Configure the original provider to continue' : 'Continue with the original provider'}
-          onclick={() => connect(true)}>Continue</button>
-      {/if}
     </div>
   {:else}
     <div class="session setup">
@@ -242,9 +275,19 @@
       {/if}
     </div>
   {/if}
+  {#if connected && agentState}
+    {#if agentState.selection?.choices.length || agentState.model?.choices.length}
+      <div class="session selections">
+        {@render selectionControl('Agent', agentState.selection, false)}
+        {@render selectionControl('Model', agentState.model, true)}
+      </div>
+    {/if}
+  {/if}
+  {#if selectionWarning}<p class="error" role="alert">{selectionWarning}</p>{/if}
   {#if historyError}<p class="error" role="alert">{historyError}</p>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
-  <div class="transcript" bind:this={transcript}>
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex (The scrollable transcript needs keyboard focus.) -->
+  <div class="transcript" role="region" aria-label="Conversation transcript" tabindex="0" bind:this={transcript}>
     {#each turns as turn}
       <article>
         <strong>{turn.role === 'user' ? 'You' : session?.name ?? 'Agent'}</strong>
@@ -270,24 +313,50 @@
       {/each}
     </div>
   {/if}
-  {#if connected || draft || sending}
+  {#if session}
     <form onsubmit={send}>
-      <textarea aria-label="Message to agent" placeholder="Message the agent…" bind:value={draft} disabled={!connected || closing} onkeydown={handleComposerKeydown}></textarea>
+      <textarea aria-label="Message to agent" placeholder={connected ? 'Message the agent…' : 'Continue this chat to send a message…'} bind:value={draft} disabled={!connected || closing} onkeydown={handleComposerKeydown}></textarea>
       <div>
-        <button disabled={!connected || sending || closing || !draft.trim()}>Send</button>
+        {#if connected}
+          <button disabled={sending || closing || changingSelection || !draft.trim()}>Send</button>
+        {:else}
+          <button type="button" disabled={connecting || !sessionProvider || project !== session.project || projectBusy || sending || closing}
+            title={!sessionProvider ? 'Configure the original provider to continue' : 'Continue with the original provider'}
+            onclick={() => connect(true)}>{connecting ? 'Connecting…' : 'Continue'}</button>
+        {/if}
         {#if sending}<button type="button" disabled={cancelling} onclick={cancel}>{cancelling ? 'Stopping…' : 'Stop Response'}</button>{/if}
       </div>
     </form>
   {/if}
 </section>
 
+{#snippet selectionControl(label: string, selection: Selection | null, model: boolean)}
+  {#if selection?.choices.length}
+    <label>{label}
+      <select value={selection.current ?? ''} disabled={sending || closing || changingSelection}
+        onchange={(event) => changeSelection(event.currentTarget, selection, model)}>
+        {#if !selection.choices.some((choice) => choice.id === selection.current)}
+          <option value={selection.current ?? ''} disabled>{selection.current ?? 'Choose…'}</option>
+        {/if}
+        {#each selection.choices as choice (choice.id)}
+          <option value={choice.id}>{choice.name}</option>
+        {/each}
+      </select>
+    </label>
+  {/if}
+{/snippet}
+
 <style>
   .agent-chat:not([hidden]) { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
   .session, form, .permission, .error { padding: .4rem .5rem; border-bottom: 1px solid var(--border); }
   .setup, form div { display: flex; justify-content: space-between; gap: .35rem; align-items: center; flex-wrap: wrap; }
+  .selections { display: flex; flex-wrap: wrap; gap: .4rem .75rem; }
+  .selections label, .selections select { min-width: 0; max-width: 100%; }
   .provider-mark { display: inline-flex; vertical-align: middle; color: var(--accent); }
   .session { overflow-wrap: anywhere; color: var(--text-secondary); }
-  .transcript { flex: 1; min-height: 0; overflow: auto; }
+  .transcript { flex: 1 1 0px; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+  .transcript:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  form { flex: none; }
   article { padding: .5rem; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
   article strong { display: block; margin-bottom: .3rem; }
   p { margin: .25rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }

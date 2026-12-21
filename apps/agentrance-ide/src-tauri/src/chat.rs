@@ -4,7 +4,7 @@ use crate::{
 };
 use agentrance_acp::{
     acp::{Client, EventSink},
-    discovery, provider_sessions, settings, Provider,
+    discovery, provider_sessions, settings, AgentPreferences, Provider,
 };
 use serde_json::{json, Value};
 use std::{
@@ -12,15 +12,17 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     time::Duration,
 };
 use tauri::{ipc::Channel, AppHandle, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
+type ChatAttempt = Arc<OnceLock<Arc<Client>>>;
+
 #[derive(Default)]
-pub struct Chat(Mutex<HashMap<String, Arc<Client>>>);
+pub struct Chat(Mutex<HashMap<String, ChatAttempt>>);
 
 impl Chat {
     fn client(&self, id: &str) -> Result<Arc<Client>, String> {
@@ -28,19 +30,39 @@ impl Chat {
             .lock()
             .map_err(|error| error.to_string())?
             .get(id)
+            .and_then(|entry| entry.get())
             .cloned()
             .ok_or_else(|| "This chat is closed.".into())
     }
 
-    pub fn close(&self, id: Option<&str>) {
+    pub fn close(&self, id: Option<&str>) -> Vec<String> {
         let clients: Vec<_> = match self.0.lock() {
             Ok(mut active) => match id {
-                Some(id) => active.remove(id).into_iter().collect(),
-                None => active.drain().map(|(_, client)| client).collect(),
+                Some(id) => active.remove_entry(id).into_iter().collect(),
+                None => active.drain().collect(),
             },
-            Err(_) => return,
+            Err(_) => return Vec::new(),
         };
-        for client in clients {
+        for (_, attempt) in &clients {
+            if let Some(client) = attempt.get() {
+                client.shutdown();
+            }
+        }
+        clients.into_iter().map(|(id, _)| id).collect()
+    }
+
+    fn close_attempt(&self, id: &str, attempt: &ChatAttempt) {
+        let removed = self.0.lock().ok().and_then(|mut active| {
+            if active
+                .get(id)
+                .is_some_and(|current| Arc::ptr_eq(current, attempt))
+            {
+                active.remove(id)
+            } else {
+                None
+            }
+        });
+        if let Some(client) = removed.as_ref().and_then(|entry| entry.get()) {
             client.shutdown();
         }
     }
@@ -115,7 +137,7 @@ pub async fn open_chat(
     expected_project: String,
     events: Channel<Value>,
     resume: Option<bool>,
-) -> Result<(), String> {
+) -> Result<Value, String> {
     let cwd = project.root()?;
     if cwd != expected_project {
         return Err("The selected project changed. Start the chat again.".into());
@@ -131,11 +153,16 @@ pub async fn open_chat(
     } else {
         None
     };
+    let preferences = if saved.is_some() {
+        app.state::<ChatHistory>().preferences(&id)?
+    } else {
+        AgentPreferences::default()
+    };
     let recording = Arc::new(AtomicBool::new(false));
     let emit_recording = recording.clone();
     let emit_app = app.clone();
     let emit_id = id.clone();
-    connect_chat(
+    let attempt = connect_chat(
         &chat,
         id.clone(),
         &raw,
@@ -157,6 +184,21 @@ pub async fn open_chat(
                     }
                 }
             }
+            if matches!(kind, "agent_state" | "agent_state_live") {
+                if emit_recording.load(Ordering::Acquire) {
+                    if kind == "agent_state_live" {
+                        let preferences = AgentPreferences::from_snapshot(&data);
+                        if let Err(error) = emit_app
+                            .state::<ChatHistory>()
+                            .save_preferences(&emit_id, &preferences)
+                        {
+                            let _ = events.send(json!({"kind":"selection_error", "data":error}));
+                        }
+                    }
+                    let _ = events.send(json!({"kind":"agent_state", "data":data}));
+                }
+                return;
+            }
             if matches!(
                 kind,
                 "delta"
@@ -171,9 +213,17 @@ pub async fn open_chat(
     )
     .await?;
     let result = async {
-        if saved.is_none() {
-            let remote = chat.client(&id)?.remote.lock().await.clone();
+        let client = attempt.get().ok_or("This chat is closed.")?;
+        let warnings = if saved.is_none() {
+            let remote = client.remote.lock().await.clone();
             let name = configured_provider(&raw, &provider_id)?.name;
+            let active = chat.0.lock().map_err(|error| error.to_string())?;
+            if !active
+                .get(&id)
+                .is_some_and(|current| Arc::ptr_eq(current, &attempt))
+            {
+                return Err("This chat is closed.".into());
+            }
             app.state::<ChatHistory>().create(&SavedChat {
                 id: id.clone(),
                 provider_id,
@@ -181,13 +231,17 @@ pub async fn open_chat(
                 project: cwd,
                 remote,
             })?;
-        }
+            Vec::new()
+        } else {
+            client.restore_preferences(&preferences).await
+        };
         recording.store(true, Ordering::Release);
-        Ok(())
+        client.enable_live_selections();
+        Ok(json!({"state": client.agent_snapshot()?, "warnings": warnings}))
     }
     .await;
     if result.is_err() {
-        chat.close(Some(&id));
+        chat.close_attempt(&id, &attempt);
     }
     result
 }
@@ -208,26 +262,40 @@ async fn connect_chat(
     cwd: &str,
     remote: Option<&str>,
     emit: EventSink,
-) -> Result<(), String> {
+) -> Result<ChatAttempt, String> {
     let mut provider = configured_provider(raw, provider_id)?;
     provider.cwd = agentrance_project::project_directory(std::path::Path::new(cwd))?;
-    let client = Client::start_transport(&provider, emit).await?;
+    let attempt = Arc::new(OnceLock::new());
     {
         let mut active = chat.0.lock().map_err(|error| error.to_string())?;
         match active.entry(id.clone()) {
             Entry::Vacant(entry) => {
-                entry.insert(client.clone());
+                entry.insert(attempt.clone());
             }
-            Entry::Occupied(mut entry) if !entry.get().is_connected() => {
-                entry.insert(client.clone()).shutdown();
+            Entry::Occupied(mut entry)
+                if entry
+                    .get()
+                    .get()
+                    .is_some_and(|client| !client.is_connected()) =>
+            {
+                entry.insert(attempt.clone());
             }
-            Entry::Occupied(_) => {
-                client.shutdown();
-                return Err("This chat is already open.".into());
-            }
+            Entry::Occupied(_) => return Err("This chat is already open.".into()),
         }
     }
     let result = async {
+        let client = Client::start_transport(&provider, emit).await?;
+        {
+            let active = chat.0.lock().map_err(|error| error.to_string())?;
+            if !active
+                .get(&id)
+                .is_some_and(|entry| Arc::ptr_eq(entry, &attempt))
+            {
+                client.shutdown();
+                return Err("This chat is closed.".into());
+            }
+            let _ = attempt.set(client.clone());
+        }
         let init = provider_sessions::initialize(&client).await?;
         *client
             .prompt_caps
@@ -246,14 +314,38 @@ async fn connect_chat(
                 .ok_or("Provider did not return a session ID.")?
                 .to_owned();
         }
-        chat.client(&id)?;
+        if !chat
+            .client(&id)
+            .is_ok_and(|current| Arc::ptr_eq(&current, &client))
+        {
+            return Err("This chat is closed.".into());
+        }
         Ok(())
     }
     .await;
     if result.is_err() {
-        chat.close(Some(&id));
+        chat.close_attempt(&id, &attempt);
     }
-    result
+    result.map(|()| attempt)
+}
+
+#[tauri::command]
+pub async fn set_chat_selection(
+    chat: State<'_, Chat>,
+    id: String,
+    choice: String,
+    model: bool,
+) -> Result<(), String> {
+    let client = chat.client(&id)?;
+    let (state, key) = if model {
+        (client.set_model(&choice).await?, "model")
+    } else {
+        (client.set_agent(&choice).await?, "selection")
+    };
+    if state[key]["current"].as_str() != Some(&choice) {
+        return Err("The provider did not confirm that selection.".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -296,6 +388,8 @@ async fn send_prompt(
                 message.push_str(&format!(
                     " Could not remove the unsent message from history: {error}"
                 ));
+            } else if chat.client(id).is_err() {
+                let _ = history.discard_empty(id);
             }
         }
         return Err(json!({"message": message, "dispatched": dispatched}));
@@ -349,8 +443,12 @@ pub async fn decide_chat_permission(
 }
 
 #[tauri::command]
-pub fn close_chat(chat: State<'_, Chat>, id: String) {
-    chat.close(Some(&id));
+pub fn close_chat(chat: State<'_, Chat>, history: State<'_, ChatHistory>, id: String) {
+    for closed in chat.close(Some(&id)) {
+        if let Err(error) = history.discard_empty(&closed) {
+            eprintln!("Could not clean up empty chat history: {error}");
+        }
+    }
 }
 
 #[tauri::command]
@@ -462,6 +560,29 @@ for line in sys.stdin:
                 &chat.client("chat").unwrap(),
                 &chat.client("review").unwrap()
             ));
+            let silent = json!([{"id":"mock","name":"Mock","executable":python,
+                "args":["-u","-c","import sys; sys.stdin.read()"],"env":{},"cwd":cwd}])
+            .to_string();
+            let close_connecting = async {
+                while chat.client("silent").is_err() {
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(chat.close(Some("silent")), ["silent"]);
+            };
+            let (cancelled, ()) = tokio::join!(
+                connect_chat(
+                    &chat,
+                    "silent".into(),
+                    &silent,
+                    "mock",
+                    &cwd,
+                    None,
+                    Arc::new(|_, _| {})
+                ),
+                close_connecting,
+            );
+            assert!(cancelled.is_err());
+            assert!(chat.client("silent").is_err());
             let answer = async {
                 let (kind, data) = events.recv().await.unwrap();
                 assert_eq!(kind, "permission");

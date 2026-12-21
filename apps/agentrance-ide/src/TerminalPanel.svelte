@@ -223,10 +223,9 @@
 <style>
   .terminal-panel:not([hidden]) {
     display: flex;
-    flex: 0 0 clamp(9rem, 36vh, 22rem);
+    flex: 1 1 0;
     flex-direction: column;
     overflow: hidden;
-    border-top: 1px solid var(--border);
   }
   .terminal-bar {
     display: flex;

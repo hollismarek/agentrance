@@ -21,13 +21,12 @@
     saved?: [{ id: string; name: string; providerId: string; project: string }, { role: 'user' | 'assistant'; text: string }[]];
     name: string;
     pending: number;
-    connecting: boolean;
     project?: string;
     closing?: boolean;
     view?: ReturnType<typeof AgentChat>;
   };
   let nextId = 1;
-  let tabs = $state<ChatTab[]>([{ id: nextId, name: 'New Chat', pending: 0, connecting: false }]);
+  let tabs = $state<ChatTab[]>([{ id: nextId, name: 'New Chat', pending: 0 }]);
   let selected = $state(nextId);
 
   type HistoryEntry = { id: string; name: string; preview: string };
@@ -72,7 +71,7 @@
       const saved = await invoke<NonNullable<ChatTab['saved']>>('read_chat_history', { id: sessionId });
       if (project !== root || saved[0].project !== root) return;
       const id = ++nextId;
-      tabs.push({ id, sessionId, saved, name: saved[0].name, pending: 0, connecting: false });
+      tabs.push({ id, sessionId, saved, name: saved[0].name, pending: 0 });
       selected = id;
       historyProject = undefined;
     } catch (reason) {
@@ -87,7 +86,7 @@
   function newChat() {
     historyProject = undefined;
     const id = ++nextId;
-    tabs.push({ id, name: 'New Chat', pending: 0, connecting: false });
+    tabs.push({ id, name: 'New Chat', pending: 0 });
     selected = id;
   }
 
@@ -104,7 +103,7 @@
   }
 
   async function closeChat(tab: ChatTab) {
-    if (!tab.view || tab.closing || tab.connecting) return;
+    if (!tab.view || tab.closing) return;
     tab.closing = true;
     try {
       if (!(await tab.view.requestClose())) return;
@@ -165,7 +164,7 @@
             {#if tab.pending}<span class="pending" aria-label={tab.pending + ' pending approvals'}>{tab.pending}</span>{/if}
           </button>
           <button class="icon-action close" aria-label={'Close ' + tab.name} title={'Close ' + tab.name}
-            disabled={tab.connecting || tab.closing} onclick={() => closeChat(tab)}><X size={13} aria-hidden="true" /></button>
+            disabled={tab.closing} onclick={() => closeChat(tab)}><X size={13} aria-hidden="true" /></button>
         </div>
       {/each}
     </div>
@@ -177,7 +176,6 @@
           onState={(state) => {
             tab.name = state.name;
             tab.pending = state.pending;
-            tab.connecting = state.connecting;
             tab.project = state.project;
             tab.sessionId = state.sessionId;
           }} />
@@ -199,8 +197,9 @@
   .history button:hover:not(:disabled) { background: var(--hover); }
 
   .agent-panel:not([hidden]) {
-    display: flex; flex: 0 0 clamp(14rem, 33%, 27rem); flex-direction: column;
-    min-width: 0; min-height: 0; border-left: 1px solid var(--border); background: var(--surface-editor);
+    display: flex; flex: 1 1 0; flex-direction: column;
+    min-width: 0; min-height: 0; overflow: hidden;
+    background: var(--surface-editor);
   }
   header {
     display: flex; align-items: center; justify-content: space-between;
@@ -221,7 +220,7 @@
   .tab-name { display: flex; align-items: center; gap: var(--control-gap); min-width: 0; padding: .4rem; }
   .tab-name span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pending { color: #283441; background: #efc675; padding-inline: .2em; border-radius: 3px; }
-  .chat-view:not([hidden]) { display: flex; flex: 1; min-height: 0; }
+  .chat-view:not([hidden]) { display: flex; flex: 1 1 0px; min-height: 0; overflow: hidden; }
   .empty { padding: .5rem; color: var(--text-secondary); }
   @media (max-width: 700px) {
     .agent-panel:not([hidden]) {

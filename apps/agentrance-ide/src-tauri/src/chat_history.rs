@@ -1,4 +1,5 @@
-use rusqlite::{params, Connection};
+use agentrance_acp::AgentPreferences;
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::{path::Path, sync::Mutex};
 use tauri::State;
@@ -30,6 +31,9 @@ impl ChatHistory {
              CREATE TABLE IF NOT EXISTS chats (
                  id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, name TEXT NOT NULL,
                  project TEXT NOT NULL, remote TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS chat_preferences (
+                 chat_id TEXT PRIMARY KEY REFERENCES chats(id), agent TEXT, model TEXT
              );
              CREATE TABLE IF NOT EXISTS chat_events (
                  number INTEGER PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id),
@@ -79,6 +83,52 @@ impl ChatHistory {
                     })
                 },
             )
+        })
+    }
+
+    pub fn preferences(&self, id: &str) -> Result<AgentPreferences, String> {
+        self.query(|db| {
+            Ok(db
+                .query_row(
+                    "SELECT agent, model FROM chat_preferences WHERE chat_id = ?",
+                    [id],
+                    |row| {
+                        Ok(AgentPreferences {
+                            agent: row.get(0)?,
+                            model: row.get(1)?,
+                        })
+                    },
+                )
+                .optional()?
+                .unwrap_or_default())
+        })
+    }
+
+    pub fn save_preferences(&self, id: &str, preferences: &AgentPreferences) -> Result<(), String> {
+        self.query(|db| {
+            db.execute(
+                "INSERT INTO chat_preferences(chat_id, agent, model) VALUES (?, ?, ?)
+                 ON CONFLICT(chat_id) DO UPDATE SET agent = excluded.agent, model = excluded.model",
+                params![id, preferences.agent, preferences.model],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn discard_empty(&self, id: &str) -> Result<(), String> {
+        self.query(|db| {
+            let transaction = db.unchecked_transaction()?;
+            transaction.execute(
+                "DELETE FROM chat_preferences WHERE chat_id = ? AND
+                 NOT EXISTS (SELECT 1 FROM chat_events WHERE chat_id = ?)",
+                [id, id],
+            )?;
+            transaction.execute(
+                "DELETE FROM chats WHERE id = ? AND
+                 NOT EXISTS (SELECT 1 FROM chat_events WHERE chat_id = ?)",
+                [id, id],
+            )?;
+            transaction.commit()
         })
     }
 
@@ -180,14 +230,39 @@ mod tests {
                     remote: "remote".into(),
                 })
                 .unwrap();
+            assert_eq!(
+                history.preferences("local").unwrap(),
+                AgentPreferences::default()
+            );
+            history
+                .save_preferences(
+                    "local",
+                    &AgentPreferences {
+                        agent: Some("review".into()),
+                        model: Some("fast".into()),
+                    },
+                )
+                .unwrap();
             history.append("local", "user", "Review this").unwrap();
             history.append("local", "assistant", "Looks ").unwrap();
             history.append("local", "assistant", "good").unwrap();
             let unsent = history.append("local", "user", "Try again").unwrap();
             history.remove_event(unsent).unwrap();
+            history.discard_empty("local").unwrap();
+            let mut empty = history.chat("local").unwrap();
+            empty.id = "empty".into();
+            history.create(&empty).unwrap();
+            history
+                .save_preferences("empty", &history.preferences("local").unwrap())
+                .unwrap();
+            history.discard_empty("empty").unwrap();
+            assert!(history.chat("empty").is_err());
         }
         let history = ChatHistory::open(&path).unwrap();
         let saved = history.chat("local").unwrap();
+        let preferences = history.preferences("local").unwrap();
+        assert_eq!(preferences.agent.as_deref(), Some("review"));
+        assert_eq!(preferences.model.as_deref(), Some("fast"));
         assert_eq!(saved.remote, "remote");
         assert_eq!(saved.project, "/project");
         let turns = history.turns("local").unwrap();

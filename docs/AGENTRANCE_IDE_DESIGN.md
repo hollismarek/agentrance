@@ -8,6 +8,22 @@ This guide governs the Svelte/TypeScript frontend and Tauri desktop shell in `ap
 
 Treat this guide as the default for new UI work and reviews. Requirements describe intended behavior, not claims of current implementation. Proposed numerical defaults may be refined with user approval. Do not expand a feature's scope merely to implement future capabilities listed here.
 
+Use the document status labels in [AGENTRANCE_IDE.md](AGENTRANCE_IDE.md):
+**Normative** behavior must be implemented or explicitly deferred;
+**Current** behavior is present; **Proposed** defaults remain configurable;
+and **Future** capabilities are not acceptance gates.
+
+## Terms
+
+- **Project**: the selected project root and stable project identity.
+- **Document**: file model and its state, independently of presentation.
+- **View**: layout-owned presentation and view state.
+- **Component**: a document, terminal, agent, task, or tool item in the workspace.
+- **Dock region**: a layout-owned left, right, bottom, or main region.
+
+Presentation state must not store operational state. Components keep document,
+terminal, and agent state; the layout manager stores placement and visibility.
+
 ## 2. Design principles
 
 - Desktop IDE, not a website: prioritize information density, predictable commands and efficient keyboard/mouse workflows.
@@ -74,21 +90,28 @@ Retain native window chrome. Do not repeat the application name as a large headi
 ```text
 +------------------------------------------------------------+
 | Native title bar                                           |
-| File Edit View Project Run Agents Tools Help                |
+| File Edit View Project Run Agents Tools Help               |
 | Global icon toolbar                                        |
-+-------------+-------------------------------+--------------+
-| Left dock   | Main workspace                | Right dock   |
-| Explorer    | Document / agent tabs         | Agent chats  |
-| Search      | Editor or split workspace     | Activity     |
-| Git         |                               | Permissions  |
-|             +-------------------------------+              |
-|             | Bottom dock: Terminal, Output |              |
-+-------------+-------------------------------+--------------+
++-----------------+------------------------------------------+
+| Explorer        | Shared canvas                            |
+| (left or right) | Empty by default; tabs and splits        |
+|                 | for code, chat and terminal             |
++-----------------+------------------------------------------+
 | Status bar                                                 |
 +------------------------------------------------------------+
 ```
 
-This is a default layout, not a restriction. Show only implemented panels and commands. Empty optional docks should collapse rather than waste space. Keep the main workspace useful at narrow window sizes; use overflow menus and independently scrollable regions instead of overlapping controls.
+The Explorer is the only separate dock in the initial workspace. It appears on
+the left by default and can move to the right. The canvas is empty on startup;
+code, chat and terminal views occupy it when opened. Users may arrange those
+views as tabs or create horizontal and vertical splits. Do not reserve a
+permanent right-hand chat dock or bottom terminal dock. Keep the workspace
+useful at narrow widths, with independently scrollable regions and no
+overlapping controls.
+
+Expose **Move Explorer Left/Right** through the View menu and an Explorer
+contextual action. Changing sides must not disturb canvas contents or project
+state.
 
 ## 6. Menus and commands
 
@@ -117,6 +140,10 @@ Use one consistent outline icon library; Lucide is the preferred starting choice
 - Group related commands with thin vertical separators and small gaps.
 - Every icon button needs an accessible name, tooltip, visible keyboard focus and a disabled state when applicable. Include shortcuts in tooltips when available.
 - Prefer familiar icons for open folder, save, run, stop, terminal, agents and panel visibility. Keep icon meaning consistent throughout the IDE.
+- The Agent Chat toolbar button opens a picker with **New Chat**, chats not
+  already shown in the canvas, and access to saved chat history. Selecting an
+  existing chat opens it in the canvas. This replaces separate New Chat and
+  History actions in the chat view.
 - Use global toolbar actions for common commands and compact panel-header actions for local commands. Avoid redundant actions without a functional reason.
 - Use text buttons in dialogs, forms, ambiguous actions and consequential confirmations, especially permission decisions. Icon-only is not a universal rule.
 - Provide overflow access when the toolbar cannot fit. Never silently hide the only way to invoke a command.
@@ -133,7 +160,40 @@ The status bar is a compact home for contextual information such as active proje
 
 Use one general-purpose workspace layout model for documents, agents and tools. Each component declares its supported host locations. Agent conversations must support left and right sidebars, bottom or other tool areas, main document groups and, when supported, detached windows. Do not hardcode an agent-only sidebar.
 
+### First user-customizable canvas (Proposed)
+
+- Start with the Explorer on the left and an otherwise empty canvas. The
+  Explorer may be moved to the right without changing canvas contents.
+- Keep the existing global toolbar. Opening a file, terminal, or chat adds or
+  focuses its view in the shared canvas; none of these views is forced into a
+  permanent side or bottom region.
+- The Agent Chat toolbar picker offers **New Chat**, chats not already shown,
+  and saved chat history. A chat is represented in the canvas like any other
+  component. Do not duplicate New Chat or History controls inside the chat view.
+- Users can drag a canvas tab to the center of another group to join it, or to
+  an edge to create a nested horizontal or vertical split. Show a destination
+  preview before committing the drop. The default empty canvas remains useful
+  without opening a chat or editor.
+- Provide keyboard-accessible alternatives to drag-and-drop: tab context-menu
+  and command actions to move a view to an existing group or create a split to
+  the left, right, above, or below. Commands must work without pointer input.
+- Hiding or moving a view changes its presentation only. It must not end a
+  chat session, stop a terminal, or discard a document. Closing or terminating
+  remains a separate, explicit action.
+
 The layout manager owns placement, sizing, tab grouping, visibility and persistence. Components own their content and operational state. Use stable component instance IDs; multiple sessions from the same provider must remain independent.
+
+Persist layout data and component state under independent, versioned schemas.
+Restoring a layout must not create a terminal or agent process or imply that a
+process survived restart. Restore only:
+
+- view placement, grouping, sizing, visibility and maximization state;
+- document text, dirty state, undo history and view state that the component has
+  already been permitted to persist;
+- transcript, draft and approval metadata that has a persistence policy.
+
+Layouts must also tolerate missing components and unknown future region or
+component types without discarding valid parts of the saved layout.
 
 Target capabilities:
 
@@ -152,6 +212,12 @@ Target capabilities:
 Drag tabs onto an existing group to tab them together, or onto edge/split targets to create a new region. Preview the destination before committing. Provide equivalent context-menu or keyboard-accessible commands. Cancelled or invalid drops must leave the layout unchanged.
 
 Moving, hiding, maximizing or re-theming a component must not terminate its process, discard state or imply closing it. Preserve unsaved edits, editor undo history, running terminal processes, agent streaming, transcripts, scroll positions, drafts, attachments and pending permissions. Distinguish closing a view from terminating a session. Explicit close/termination follows the relevant lifecycle and confirmation rules.
+
+This is the target docking lifecycle. Until a single view is separable from a
+live session, the chat tab close command may end the live connection, but it
+must identify that consequence clearly. Later implementations must offer a
+separate close-view and terminate-session action rather than inferring session
+termination from hide or move.
 
 Persist layout independently from process state. Restoring a layout after restart does not imply that a terminal or agent process is still running. Handle missing components and invalid saved layouts safely. A reset affects placement, not project data or history.
 
@@ -215,6 +281,9 @@ For each relevant change, verify:
 - [ ] Keyboard navigation, scaling and contrast are checked in both themes.
 - [ ] Relevant frontend/Rust tests pass; native verification and untested platforms are reported separately.
 - [ ] Standalone Agentrance behavior and data isolation remain intact.
+- [ ] Project/document/terminal/agent identity remains stable across layout changes.
+- [ ] Hide, move, maximize, restore and theme changes do not terminate processes or discard work.
+- [ ] Each close, stop, terminate and detach command affects only the item named by its confirmation or UI context.
 
 For independent UI review, provide the change intent, exact diff, this guide, AGENTRANCE_IDE.md, screenshots of affected states in both themes where applicable, and checks already run. Reviewers should report deviations and regressions with file/line references, reproduction steps and impact, without modifying the working tree unless asked.
 

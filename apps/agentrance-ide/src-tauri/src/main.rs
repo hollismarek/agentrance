@@ -46,6 +46,7 @@ fn main() {
             chat_history::list_chat_history,
             chat_history::read_chat_history,
             chat::prompt_chat,
+            chat::set_chat_selection,
             chat::cancel_chat,
             chat::decide_chat_permission,
             chat::close_chat,
@@ -63,7 +64,12 @@ fn main() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 app.state::<terminal::ProjectTerminal>().stop(None);
-                app.state::<chat::Chat>().close(None);
+                let history = app.state::<chat_history::ChatHistory>();
+                for id in app.state::<chat::Chat>().close(None) {
+                    if let Err(error) = history.discard_empty(&id) {
+                        eprintln!("Could not clean up empty chat history: {error}");
+                    }
+                }
             }
         });
 }
