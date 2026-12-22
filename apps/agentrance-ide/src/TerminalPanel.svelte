@@ -1,3 +1,7 @@
+<script module lang="ts">
+  let nextId = 0;
+</script>
+
 <script lang="ts">
   import { Channel, invoke } from '@tauri-apps/api/core';
   import { Octagon, Play } from '@lucide/svelte';
@@ -28,9 +32,10 @@
     },
   };
 
-  let { project, visible, theme }: {
+  let { project, visible, theme, autoStart = true }: {
     project: string | null;
     visible: boolean;
+    autoStart?: boolean;
     theme: Theme;
   } = $props();
 
@@ -47,7 +52,6 @@
       : commandRunning === undefined ? 'Shell active'
       : commandRunning ? 'Running' : 'Ready',
   );
-  let nextId = 0;
   let error = $state('');
   let input = Promise.resolve();
 
@@ -115,7 +119,9 @@
       promptReport.dispose();
       keyboard.dispose();
       resize.dispose();
-      if (session !== undefined) void invoke('stop_terminal', { id: session }).catch(() => {});
+      const id = session;
+      session = undefined;
+      if (id !== undefined) void invoke('stop_terminal', { id }).catch(() => {});
       terminal.dispose();
     };
   });
@@ -126,7 +132,7 @@
 
   $effect(() => {
     // Start on reveal, without reacting to a stop or exit while visible.
-    if (visible && view) untrack(() => { void start(); });
+    if (visible && view && autoStart) untrack(() => { void start(); });
   });
 
   function reportError(reason: unknown) {
@@ -162,6 +168,8 @@
       if (session === id) {
         await invoke('resize_terminal', { id, cols: terminal.cols, rows: terminal.rows });
         terminal.focus();
+      } else {
+        await invoke('stop_terminal', { id }).catch(() => {});
       }
     } catch (reason) {
       if (session === id) {
@@ -172,6 +180,10 @@
     } finally {
       starting = false;
     }
+  }
+
+  export function hasLiveSession(): boolean {
+    return starting || session !== undefined;
   }
 
   async function stop() {

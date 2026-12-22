@@ -94,7 +94,7 @@ Retain native window chrome. Do not repeat the application name as a large headi
 | Global icon toolbar                                        |
 +-----------------+------------------------------------------+
 | Explorer        | Shared canvas                            |
-| (left or right) | Empty by default; tabs and splits        |
+| (left or right) | Opened views; tabs and splits             |
 |                 | for code, chat and terminal             |
 +-----------------+------------------------------------------+
 | Status bar                                                 |
@@ -102,12 +102,12 @@ Retain native window chrome. Do not repeat the application name as a large headi
 ```
 
 The Explorer is the only separate dock in the initial workspace. It appears on
-the left by default and can move to the right. The canvas is empty on startup;
-code, chat and terminal views occupy it when opened. Users may arrange those
-views as tabs or create horizontal and vertical splits. Do not reserve a
-permanent right-hand chat dock or bottom terminal dock. Keep the workspace
-useful at narrow widths, with independently scrollable regions and no
-overlapping controls.
+the left by default and can move to the right. Code, chat and terminal views
+occupy the shared canvas when opened. The startup canvas shows saved
+workspaces and **Open Project…**. Users may arrange views as tabs or
+create horizontal and vertical splits. Do not reserve a permanent right-hand
+chat dock or bottom terminal dock. Keep the workspace useful at narrow widths,
+with independently scrollable regions and no overlapping controls.
 
 Expose **Move Explorer Left/Right** through the View menu and an Explorer
 contextual action. Changing sides must not disturb canvas contents or project
@@ -162,8 +162,8 @@ Use one general-purpose workspace layout model for documents, agents and tools. 
 
 ### First user-customizable canvas (Proposed)
 
-- Start with the Explorer on the left and an otherwise empty canvas. The
-  Explorer may be moved to the right without changing canvas contents.
+- Keep the Explorer on the left by default and allow moving it to the right.
+  Restore the selected workspace’s tab placement after the user opens it.
 - Keep the existing global toolbar. Opening a file, terminal, or chat adds or
   focuses its view in the shared canvas; none of these views is forced into a
   permanent side or bottom region.
@@ -172,18 +172,21 @@ Use one general-purpose workspace layout model for documents, agents and tools. 
   component. Do not duplicate New Chat or History controls inside the chat view.
 - Users can drag a canvas tab to the center of another group to join it, or to
   an edge to create a nested horizontal or vertical split. Show a destination
-  preview before committing the drop. The default empty canvas remains useful
-  without opening a chat or editor.
+  preview before committing the drop. Any empty canvas state should make it
+  clear how to open a file, terminal, or chat.
 - Provide keyboard-accessible alternatives to drag-and-drop: tab context-menu
   and command actions to move a view to an existing group or create a split to
   the left, right, above, or below. Commands must work without pointer input.
 - Hiding or moving a view changes its presentation only. It must not end a
-  chat session, stop a terminal, or discard a document. Closing or terminating
-  remains a separate, explicit action.
+  chat session, stop a terminal, or discard a document. **End Chat** explicitly
+  terminates a chat session; closing its tab only hides the view.
 
 The layout manager owns placement, sizing, tab grouping, visibility and persistence. Components own their content and operational state. Use stable component instance IDs; multiple sessions from the same provider must remain independent.
 
 Persist layout data and component state under independent, versioned schemas.
+Store dock groups, split positions, and the selected view per workspace when
+docking supports them. The current workspace restores the shared tab strip and
+Explorer layout.
 Restoring a layout must not create a terminal or agent process or imply that a
 process survived restart. Restore only:
 
@@ -213,11 +216,9 @@ Drag tabs onto an existing group to tab them together, or onto edge/split target
 
 Moving, hiding, maximizing or re-theming a component must not terminate its process, discard state or imply closing it. Preserve unsaved edits, editor undo history, running terminal processes, agent streaming, transcripts, scroll positions, drafts, attachments and pending permissions. Distinguish closing a view from terminating a session. Explicit close/termination follows the relevant lifecycle and confirmation rules.
 
-This is the target docking lifecycle. Until a single view is separable from a
-live session, the chat tab close command may end the live connection, but it
-must identify that consequence clearly. Later implementations must offer a
-separate close-view and terminate-session action rather than inferring session
-termination from hide or move.
+This is the target docking lifecycle. The current chat tab close command hides
+the view, while **End Chat** terminates the live connection. Preserve these
+separate actions as views become movable between groups.
 
 Persist layout independently from process state. Restoring a layout after restart does not imply that a terminal or agent process is still running. Handle missing components and invalid saved layouts safely. A reset affects placement, not project data or history.
 

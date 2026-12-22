@@ -29,11 +29,14 @@ fn main() {
         .manage(chat::Chat::default())
         .manage(terminal::ProjectTerminal::default())
         .invoke_handler(tauri::generate_handler![
+            project::select_project,
             project::open_project,
+            project::forget_saved_project,
+            project::confirm_workspace_switch,
             project::list_project_folder,
             file::read_file,
             file::save_file,
-            file::confirm_discard,
+            file::confirm_unsaved_files,
             terminal::start_terminal,
             terminal::write_terminal,
             terminal::resize_terminal,

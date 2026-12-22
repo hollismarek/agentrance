@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import { Channel, invoke } from '@tauri-apps/api/core';
   import { providerInitials, resolveProviderIcon, type Provider } from '@agentrance/providers';
-  import { Bot, Code, CodeXml, Play, Sparkles, Terminal } from '@lucide/svelte';
+  import { Bot, Code, CodeXml, Sparkles, Terminal } from '@lucide/svelte';
   import MarkdownContent from './MarkdownContent.svelte';
   import PermissionDetails from './PermissionDetails.svelte';
 
@@ -27,7 +27,7 @@
   type SavedChat = { id: string; name: string; providerId: string; project: string };
   type SavedTranscript = [SavedChat, Turn[]];
 
-  let { project, projectBusy, providers, timeout, visible, saved, onSettings, onState }: {
+  let { project, projectBusy, providers, timeout, visible, saved, onSettings, onStartRequest, onEnd, onState }: {
     project: string | null;
     projectBusy: boolean;
     providers: Provider[];
@@ -35,11 +35,18 @@
     visible: boolean;
     saved?: SavedTranscript;
     onSettings: () => void;
-    onState: (state: { name: string; pending: number; project?: string; sessionId?: string }) => void;
+    onStartRequest: () => void;
+    onEnd: () => void;
+    onState: (state: {
+      name: string;
+      pending: number;
+      project?: string;
+      sessionId?: string;
+      hasTranscript: boolean;
+      canEnd: boolean;
+    }) => void;
   } = $props();
 
-  let provider = $state('');
-  let selectedProvider = $derived(providers.find((entry) => entry.id === provider) ?? providers[0]);
   let session = $state<SavedChat>();
   let sessionProvider = $derived(providers.find((entry) => entry.id === session?.providerId));
   let icon = $derived(sessionProvider ? resolveProviderIcon(sessionProvider) : 'generic');
@@ -70,7 +77,8 @@
   loadInitialTranscript(untrack(() => saved));
   $effect(() => onState({
     name: session?.name ?? 'New Chat', pending: permissions.length,
-    project: session?.project, sessionId: session?.id,
+    project: session?.project, sessionId: session?.id, hasTranscript: turns.length > 0,
+    canEnd: !closing && !changingSelection,
   }));
 
   $effect.pre(() => {
@@ -80,10 +88,15 @@
     }
   });
 
-  async function start() {
-    if (!project || projectBusy || !selectedProvider || session || closing) return;
+  export function startWithProvider(providerId: string, expectedProject: string): string | null {
+    const selectedProvider = providers.find((entry) => entry.id === providerId);
+    if (projectBusy) return 'The project is busy. Try again when the current operation finishes.';
+    if (!project || project !== expectedProject) return 'The project changed. Choose a provider and try again.';
+    if (!selectedProvider) return 'The selected provider is no longer available.';
+    if (session || closing) return 'This chat is not ready to start.';
     session = { id: crypto.randomUUID(), name: selectedProvider.name, project, providerId: selectedProvider.id };
-    await connect(false);
+    void connect(false);
+    return null;
   }
 
   async function connect(resume: boolean) {
@@ -209,24 +222,28 @@
     }
   }
 
+  export function needsWorkspaceSwitchConfirmation(): boolean {
+    return connected || connecting || hasLocalChatState();
+  }
+
   export function hasLocalChatState(): boolean {
     return sending || draft.trim().length > 0 || permissions.length > 0 || !!historyError;
   }
 
-  export async function requestClose(): Promise<boolean> {
-    if (closing || changingSelection) return false;
+  export async function requestClose(): Promise<'closed' | 'cancelled' | 'busy' | { error: string }> {
+    if (closing || changingSelection) return 'busy';
     closing = true;
     try {
       if (hasLocalChatState() &&
-          !(await invoke<boolean>('confirm_chat_close'))) return false;
+          !(await invoke<boolean>('confirm_chat_close'))) return 'cancelled';
       if (session) {
         await invoke('close_chat', { id: session.id });
         session = undefined;
       }
-      return true;
+      return 'closed';
     } catch (reason) {
       error = String(reason);
-      return false;
+      return { error: error };
     } finally {
       closing = false;
     }
@@ -257,19 +274,20 @@
       <span class="provider-mark" aria-hidden="true">
         {#if Mark}<Mark size={14} />{:else}{icon === 'kiro' ? 'K' : providerInitials(session.name)}{/if}
       </span>
-      {session.name} · {session.project} · {connecting ? 'Connecting…' : connected ? 'Connected' : 'History'}
+      <span class="session-info">
+        {session.name} · {session.project} · {connecting ? 'Connecting…' : connected ? 'Connected' : 'History'}
+      </span>
+      <button class="end-chat" type="button" disabled={closing || changingSelection} onclick={onEnd}>
+        End Chat
+      </button>
     </div>
   {:else}
     <div class="session setup">
       {#if providers.length}
-        <label>Provider <select value={selectedProvider?.id} onchange={(event) => provider = event.currentTarget.value}>
-          {#each providers as entry (entry.id)}<option value={entry.id}>{entry.name}</option>{/each}
-        </select></label>
-        {#if project}
-          <button class="icon-action" disabled={projectBusy || closing} aria-label="Start Chat" title="Start Chat" onclick={start}>
-            <Play size={16} aria-hidden="true" />
-          </button>
-        {/if}
+        <span>Choose a provider to start a chat.</span>
+        <button type="button" disabled={!project || projectBusy || closing} onclick={onStartRequest}>
+          Choose Provider…
+        </button>
       {:else}
         <button onclick={onSettings}>Configure Providers…</button>
       {/if}
@@ -316,7 +334,7 @@
   {#if session}
     <form onsubmit={send}>
       <textarea aria-label="Message to agent" placeholder={connected ? 'Message the agent…' : 'Continue this chat to send a message…'} bind:value={draft} disabled={!connected || closing} onkeydown={handleComposerKeydown}></textarea>
-      <div>
+      <div class="composer-actions">
         {#if connected}
           <button disabled={sending || closing || changingSelection || !draft.trim()}>Send</button>
         {:else}
@@ -349,11 +367,14 @@
 <style>
   .agent-chat:not([hidden]) { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
   .session, form, .permission, .error { padding: .4rem .5rem; border-bottom: 1px solid var(--border); }
-  .setup, form div { display: flex; justify-content: space-between; gap: .35rem; align-items: center; flex-wrap: wrap; }
+  .setup { display: flex; justify-content: space-between; gap: .35rem; align-items: center; flex-wrap: wrap; }
+  .composer-actions { display: flex; justify-content: flex-end; gap: .35rem; align-items: center; flex-wrap: wrap; }
   .selections { display: flex; flex-wrap: wrap; gap: .4rem .75rem; }
   .selections label, .selections select { min-width: 0; max-width: 100%; }
   .provider-mark { display: inline-flex; vertical-align: middle; color: var(--accent); }
-  .session { overflow-wrap: anywhere; color: var(--text-secondary); }
+  .session { display: flex; align-items: center; gap: .5rem; overflow-wrap: anywhere; color: var(--text-secondary); }
+  .session-info { flex: 1; min-width: 0; }
+  .end-chat { flex: none; }
   .transcript { flex: 1 1 0px; min-height: 0; overflow: auto; overscroll-behavior: contain; }
   .transcript:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   form { flex: none; }
@@ -365,13 +386,5 @@
   .error { color: var(--error); margin: 0; }
   textarea { box-sizing: border-box; width: 100%; min-height: 3.5rem; resize: vertical; }
   button, select, textarea { color: var(--text); background: var(--surface-editor); border: 1px solid var(--border); font: inherit; }
-  .icon-action {
-    display: grid; place-items: center;
-    width: var(--toolbar-control-size); height: var(--toolbar-control-size);
-    padding: 0; border: 0; border-radius: var(--control-radius);
-    background: transparent; cursor: pointer;
-  }
-  .icon-action:hover:not(:disabled) { background: var(--hover); }
-  .icon-action:focus-visible { outline: 2px solid var(--accent); }
   button:disabled { opacity: .6; }
 </style>

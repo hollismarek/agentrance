@@ -26,6 +26,8 @@ implementation claim.
 ## Terminology
 
 - **Project**: an explicitly selected local project root plus a stable project ID.
+- **Workspace**: the saved set of open views and their layout for a project.
+  The current IDE keeps one workspace per project root.
 - **Document**: an open file, including its text model, saved state, dirty state,
   view state and undo history.
 - **View**: a layout-owned presentation of a document or component.
@@ -62,39 +64,69 @@ cause IDE processes or storage to inherit or overwrite standalone state.
 
 ## Current state
 
+- The startup canvas lists saved workspaces and offers **Open Project…**.
+  Each workspace is keyed by its canonical project path and stored locally
+  on that machine. Select the folder through **Open Project…** before reopening
+  it as a saved workspace. Workspaces from older builds need this approval
+  once. A workspace remembers open
+  documents, chat tabs, the Terminal tab, tab order and selection, and
+  Explorer layout. Documents reopen from disk in Source or Markdown Preview
+  mode. A chat with saved messages reopens its transcript. A blank chat tab
+  remembers its provider. Terminal and chat tabs reopen without starting a
+  shell or connecting to a provider. Unsaved edits and unsent drafts stay in
+  the running IDE. Use **File → Workspaces…** to return
+  to the picker during a session. **Back to Project** or Escape returns to the
+  current workspace. **Forget** removes an inactive workspace from the list
+  and revokes its saved-folder approval. Tabs that fail to load are retained
+  for the next workspace restore. Use **Remove** in the restore notice to
+  stop retrying a tab. Switching workspaces asks before closing
+  live sessions or discarding drafts. Future dock groups belong to the
+  workspace’s layout, independently of component state.
 - `apps/agentrance-ide` contains a Svelte/TypeScript frontend and a Tauri 2/Rust
   app. The explorer opens a local folder through the native picker and browses
   its subfolders. Select a UTF-8 file to edit it in Monaco. Save with the
-  toolbar or Ctrl+S (Cmd+S on macOS). Its stable identity is `local.agentrance.ide`, and its
+  toolbar or Ctrl+S (Cmd+S on macOS). **Save All** in the toolbar and File menu
+  writes every changed document. When switching workspaces or exiting with
+  unsaved files, choose **Save** or **Save All**, **Discard**, or **Cancel**. A failed save
+  keeps the workspace open. Its stable identity is `local.agentrance.ide`, and its
   development identity is `local.agentrance.ide.dev`. Each resolves its own
   application data directory.
-- The terminal toolbar button opens a bottom panel and starts a shell in the
-  selected project if no session is active. Hiding the panel keeps the session
-  running. An active terminal stays in its original project when you switch
-  projects. Stop it before starting a terminal in the newly selected project.
+- The workspace has a shared canvas for Code, Terminal, and Agent Chat views.
+  Each open document and each individual chat has its own canvas tab alongside
+  Terminal. The toolbar opens Terminal or a chat picker; Explorer file
+  selection opens a document tab. Hiding a chat or Terminal tab keeps its
+  component mounted and live work intact; **End Chat** explicitly terminates
+  that chat session. The Explorer remains a separate,
+  resizable left dock. User-created canvas splits and moving the Explorer to
+  the right are not implemented yet.
+  The Agent Chat toolbar picker offers a new chat, chats currently hidden from
+  the canvas, and saved chat history. Chat controls are not consolidated into a
+  shared Agent Chat pane. Canvas tabs appear only for views that have been
+  opened.
+- Opening a new Terminal view starts a shell in the selected project. A
+  restored Terminal view waits for **Start**, including when it is hidden and
+  shown again. A terminal stays bound to the project where it was started.
   The header shows the last directory reported by the shell and whether a
   foreground command is running when shell integration is available. Bash
   4.4 and newer get automatic integration on Unix. Other shells can report
   directory and command status using standard terminal escape sequences.
-- Explorer, editor, Agent Chat, and terminal are arranged in a resizable split
-  layout. Splitters support pointer dragging and keyboard adjustment; panel
-  visibility and split sizes are saved in a versioned layout tree. Hiding a
-  terminal or chat panel keeps its component mounted and its live work intact.
-  Panels can be resized and collapsed, but cannot yet be moved or grouped into
-  different dock regions.
 - **Tools → Settings** configures ACP providers and response timeout. The
-  **Agent Chat** toolbar button opens the chat panel. **New Chat** adds a tab
-  for a separate live, project-rooted session. Tabs retain their transcripts,
-  drafts, and approvals while hidden. When supported by the provider, each
-  chat can select and persist its agent and model independently. The transcript
+  **Agent Chat** toolbar button opens the chat picker. **New Chat** adds an
+  individual canvas tab for a separate live, project-rooted session after a
+  provider is selected and **Start** is chosen in the dialog; **Cancel** does
+  not create a tab. Chats
+  retain their transcripts, drafts, and approvals while hidden. When supported
+  by the provider, each chat can select and persist its agent and model
+  independently. The transcript
   renders streamed Markdown, and permission requests require an explicit
-  choice. Switching Explorer projects leaves each live session bound to the
-  folder it started in. **Chat History** opens saved transcripts for the
-  selected project, even when the provider is unavailable. **Continue**
+  choice. Each live session uses the project folder it started in. Chat History
+  opens saved transcripts for the selected project, even when the provider is
+  unavailable. **Continue**
   reconnects through the original configured provider when it supports ACP
-  session restore and still has the session. Closing a tab or exiting the IDE
-  ends the live connection. Sent messages and streamed replies are saved in the
-  IDE’s own database. Unsent drafts and pending approvals are kept only in the
+  session restore and still has the session. Hiding a chat tab preserves its
+  live connection; **End Chat** ends that connection, and exiting the IDE ends
+  all live connections. Sent messages and streamed replies
+  are saved in the IDE’s own database. Unsent drafts and pending approvals are kept only in the
   open tabs.
 - `apps/agentrance` contains the independently installable React application.
   It retains its installed identity and existing history, provider settings,
@@ -136,9 +168,9 @@ The following lifecycle rules are normative:
 
 These are the **target docking lifecycle**, not a description of every
 currently implemented tab behavior. **Current state:** closing an agent chat
-tab currently ends its live connection. A later docking implementation must
-distinguish removing a view from explicit session termination and must expose
-both operations separately.
+tab hides its view and preserves the live connection; the **End Chat** action
+explicitly terminates the session. Keep removing a view separate from
+terminating a session as docking evolves.
 
 | Operation | Document | Terminal | Agent session | Layout |
 |---|---|---|---|---|

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use tauri::{AppHandle, State};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
 
 fn editable_path(root: &str, relative: &str) -> Result<PathBuf, String> {
     let (root, path) = project_path(root, relative)?;
@@ -82,16 +82,31 @@ pub async fn save_file(
 }
 
 #[tauri::command]
-pub async fn confirm_discard(app: AppHandle) -> Result<bool, String> {
+pub async fn confirm_unsaved_files(app: AppHandle, count: usize) -> Result<&'static str, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
-            .message("Discard the unsaved changes to this file?")
+        let save = if count > 1 { "Save All" } else { "Save" };
+        let message = if count == 1 {
+            "Save changes to this file before continuing?".into()
+        } else {
+            format!("Save changes to {count} files before continuing?")
+        };
+        let result = app
+            .dialog()
+            .message(message)
             .title("Unsaved changes")
-            .buttons(MessageDialogButtons::OkCancelCustom(
+            .buttons(MessageDialogButtons::YesNoCancelCustom(
+                save.into(),
                 "Discard".into(),
-                "Keep editing".into(),
+                "Cancel".into(),
             ))
-            .blocking_show()
+            .blocking_show_with_result();
+        match result {
+            MessageDialogResult::Yes => "save",
+            MessageDialogResult::No => "discard",
+            MessageDialogResult::Custom(label) if label == save => "save",
+            MessageDialogResult::Custom(label) if label == "Discard" => "discard",
+            _ => "cancel",
+        }
     })
     .await
     .map_err(|error| error.to_string())

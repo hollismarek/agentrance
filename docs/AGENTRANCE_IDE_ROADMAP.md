@@ -23,6 +23,8 @@ work in the same feature area or unrelated work.
 ## Completed foundations
 
 - Svelte/TypeScript frontend and Tauri 2/Rust shell with native project selection.
+- Workspace picker in the startup canvas. One workspace per project root
+  restores open tabs, tab order and selection, and Explorer layout.
 - UTF-8 Monaco editing, save commands, Markdown preview work, and project-root
   browsing.
 - Document tabs that preserve Monaco models and per-file view state, plus
@@ -40,10 +42,11 @@ These entries define regression baselines for later work rather than new scope.
 
 1. Define and implement the first user-customizable canvas described in
    [the design guide](AGENTRANCE_IDE_DESIGN.md#first-user-customizable-canvas-proposed):
-   Explorer left/right, an empty canvas by default, toolbar-driven view opening,
-   tab grouping, edge-drop splits with previews, and keyboard-accessible move
-   commands. Do not treat the current fixed editor/chat/terminal split tree as
-   the target layout.
+   build on the implemented shared Code, Terminal and individual Agent Chat
+   tabs with toolbar-driven view opening. Add tab grouping, edge-drop splits
+   with previews, and keyboard-accessible move commands. Save dock groups and
+   split positions with each workspace. Keep layout placement independent of
+   component state.
 2. Keep the native folder picker and lazy-loaded Monaco.
 3. Restore the Agentrance chat niceties before Changed Files or other
    lower-priority workspace features:
@@ -73,9 +76,9 @@ platform-specific notification or provider behavior remains a separately
 reported verification gap.
 
 **Canvas acceptance gate:** the Explorer starts on the left and can move to the
-right without disturbing the canvas. The canvas starts empty; toolbar actions
-open or focus files, chats and terminal views there. The Chat picker can create
-a chat, open one not already shown, and reach saved history. Dragging a tab
+right without disturbing the canvas. Toolbar actions open or focus files,
+chats and terminal views there. The Chat picker can create a chat, open one not
+already shown, and reach saved history. Dragging a tab
 into a group joins it; dragging to an edge creates a previewed split. The same
 move/split operations are available through keyboard-accessible commands.
 Moving or hiding views preserves editor state, live chat work and terminal
@@ -132,7 +135,8 @@ before native Windows verification is available.
   encodings such as Windows-1252 and Shift_JIS. Preserve the original encoding
   and BOM on save. Offer an explicit conversion if an edit cannot be represented
   in the original encoding.
-- Integrate existing document and chat views into shared canvas tab groups.
+- Add multiple canvas groups and splits so documents, chats and tools can be
+  arranged independently.
 - Add maximize and restore and optional layout presets to the user-created
   canvas. Keep layout persistence versioned and tolerant of missing or future
   components; do not extend the current fixed editor/chat/terminal split tree.

@@ -80,9 +80,9 @@ pub async fn confirm_chat_close(app: AppHandle, exiting: Option<bool>) -> Result
             )
         } else {
             (
-                "Closing this chat will discard its unsent draft or end its active response. Messages already saved remain in History.",
-                "Close chat?",
-                "Close Chat",
+                "Ending this chat closes its connection, discards any unsent draft and pending approvals, and stops its active response. Messages already saved remain in History.",
+                "End chat?",
+                "End Chat",
                 "Keep Chat",
             )
         };
