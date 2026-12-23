@@ -15,6 +15,7 @@
     first,
     second,
     onResizeEnd,
+    collapseOnNarrow = true,
   }: {
     axis: Axis;
     label: string;
@@ -26,11 +27,13 @@
     first: Snippet;
     second: Snippet;
     onResizeEnd: () => void;
+    collapseOnNarrow?: boolean;
   } = $props();
 
   const splitterSize = 8;
   let host: HTMLDivElement;
-  let availableSize = $state(0);
+  let bounds = $state({ width: 0, height: 0 });
+  let availableSize = $derived(axis === 'horizontal' ? bounds.width : bounds.height);
   let drag = $state<{
     pointerId: number;
     pointerOffset: number;
@@ -63,8 +66,8 @@
 
   onMount(() => {
     const observer = new ResizeObserver(() => {
-      const bounds = host.getBoundingClientRect();
-      availableSize = axis === 'horizontal' ? bounds.width : bounds.height;
+      const { width, height } = host.getBoundingClientRect();
+      bounds = { width, height };
     });
     observer.observe(host);
     return () => observer.disconnect();
@@ -132,7 +135,7 @@
   }
 </script>
 
-<div class="split" class:horizontal={axis === 'horizontal'} class:vertical={axis === 'vertical'}
+<div class="split" class:collapse-narrow={collapseOnNarrow} class:horizontal={axis === 'horizontal'} class:vertical={axis === 'vertical'}
   class:first-hidden={!firstVisible} class:second-hidden={!secondVisible}
   style:grid-template-columns={axis === 'horizontal' ? template : undefined}
   style:grid-template-rows={axis === 'vertical' ? template : undefined}
@@ -166,34 +169,34 @@
     overflow: hidden;
   }
   .pane[hidden], .splitter[hidden] { display: none; }
-  .horizontal .first { grid-column: 1; grid-row: 1; }
-  .horizontal .splitter { grid-column: 2; grid-row: 1; }
-  .horizontal .second { grid-column: 3; grid-row: 1; }
-  .vertical .first { grid-column: 1; grid-row: 1; }
-  .vertical .splitter { grid-column: 1; grid-row: 2; }
-  .vertical .second { grid-column: 1; grid-row: 3; }
-  .horizontal.first-hidden .splitter, .horizontal.second-hidden .splitter { display: none; }
-  .horizontal.first-hidden .second, .horizontal.second-hidden .first { grid-column: 1; }
-  .vertical.first-hidden .splitter, .vertical.second-hidden .splitter { display: none; }
-  .vertical.first-hidden .second, .vertical.second-hidden .first { grid-row: 1; }
+  .horizontal > .first { grid-column: 1; grid-row: 1; }
+  .horizontal > .splitter { grid-column: 2; grid-row: 1; }
+  .horizontal > .second { grid-column: 3; grid-row: 1; }
+  .vertical > .first { grid-column: 1; grid-row: 1; }
+  .vertical > .splitter { grid-column: 1; grid-row: 2; }
+  .vertical > .second { grid-column: 1; grid-row: 3; }
+  .horizontal.first-hidden > .splitter, .horizontal.second-hidden > .splitter { display: none; }
+  .horizontal.first-hidden > .second, .horizontal.second-hidden > .first { grid-column: 1; }
+  .vertical.first-hidden > .splitter, .vertical.second-hidden > .splitter { display: none; }
+  .vertical.first-hidden > .second, .vertical.second-hidden > .first { grid-row: 1; }
   .splitter {
     position: relative;
     z-index: 1;
     touch-action: none;
     outline-offset: -2px;
   }
-  .horizontal .splitter { cursor: col-resize; }
-  .vertical .splitter { cursor: row-resize; }
+  .horizontal > .splitter { cursor: col-resize; }
+  .vertical > .splitter { cursor: row-resize; }
   .splitter::after { position: absolute; content: ''; background: var(--border); }
-  .horizontal .splitter::after { inset: 0 auto; left: 3px; width: 1px; }
-  .vertical .splitter::after { inset: auto 0; top: 3px; height: 1px; }
+  .horizontal > .splitter::after { inset: 0 auto; left: 3px; width: 1px; }
+  .vertical > .splitter::after { inset: auto 0; top: 3px; height: 1px; }
   .splitter:hover::after, .splitter:focus-visible::after, .splitter.dragging::after {
     background: var(--accent);
   }
   .splitter:focus-visible { outline: 2px solid var(--accent); }
   @media (max-width: 700px) {
-    .horizontal { grid-template-columns: minmax(0, 1fr) !important; }
-    .horizontal .splitter { display: none; }
-    .horizontal .first, .horizontal .second { grid-column: 1; grid-row: 1; }
+    .horizontal.collapse-narrow { grid-template-columns: minmax(0, 1fr) !important; }
+    .horizontal.collapse-narrow > .splitter { display: none; }
+    .horizontal.collapse-narrow > .first, .horizontal.collapse-narrow > .second { grid-column: 1; grid-row: 1; }
   }
 </style>

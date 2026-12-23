@@ -43,10 +43,9 @@ These entries define regression baselines for later work rather than new scope.
 1. Define and implement the first user-customizable canvas described in
    [the design guide](AGENTRANCE_IDE_DESIGN.md#first-user-customizable-canvas-proposed):
    build on the implemented shared Code, Terminal and individual Agent Chat
-   tabs with toolbar-driven view opening. Add tab grouping, edge-drop splits
-   with previews, and keyboard-accessible move commands. Save dock groups and
-   split positions with each workspace. Keep layout placement independent of
-   component state.
+   tabs with toolbar-driven view opening. Nested zones support keyboard moves,
+   directional drop targets, destination previews, and persisted split
+   positions. Keep layout placement independent of component state.
 2. Keep the native folder picker and lazy-loaded Monaco.
 3. Restore the Agentrance chat niceties before Changed Files or other
    lower-priority workspace features:
@@ -125,18 +124,16 @@ before native Windows verification is available.
   text encoding support. Start with image previews such as PNG. For files
   without a supported preview, show basic file information and a clear
   view-only fallback.
-- Markdown files have a Source/Preview toggle. Preview uses the shared chat
-  renderer and includes unsaved edits, project-local file links, and heading
-  anchors. Embedded images are deferred until project-scoped image loading
-  is available. Add a separate rendered HTML preview with the same
+- Markdown files have a Code/Preview toggle in their tab. Preview uses the
+  shared chat renderer and includes unsaved edits, project-local file links,
+  and heading anchors. Embedded images are deferred until project-scoped image
+  loading is available. Add a separate rendered HTML preview with the same
   source-editing workflow, isolated from the IDE's desktop APIs.
 - Add common text encodings after the first vertical slice. Start with
   BOM-marked UTF-16 and an explicit Reopen with Encoding action for legacy
   encodings such as Windows-1252 and Shift_JIS. Preserve the original encoding
   and BOM on save. Offer an explicit conversion if an edit cannot be represented
   in the original encoding.
-- Add multiple canvas groups and splits so documents, chats and tools can be
-  arranged independently.
 - Add maximize and restore and optional layout presets to the user-created
   canvas. Keep layout persistence versioned and tolerant of missing or future
   components; do not extend the current fixed editor/chat/terminal split tree.

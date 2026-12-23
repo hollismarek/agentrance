@@ -174,6 +174,11 @@ Use one general-purpose workspace layout model for documents, agents and tools. 
   an edge to create a nested horizontal or vertical split. Show a destination
   preview before committing the drop. Any empty canvas state should make it
   clear how to open a file, terminal, or chat.
+- Use Visual Studio-style docking zones: while dragging a tab, show directional
+  targets for the group beneath the pointer and a center target to join it.
+  An edge target splits that group, not necessarily the whole canvas. Groups
+  can be split again in either direction, so a layout can combine left/right
+  and top/bottom regions. Preview the resulting region before dropping.
 - Provide keyboard-accessible alternatives to drag-and-drop: tab context-menu
   and command actions to move a view to an existing group or create a split to
   the left, right, above, or below. Commands must work without pointer input.
@@ -182,6 +187,21 @@ Use one general-purpose workspace layout model for documents, agents and tools. 
   terminates a chat session; closing its tab only hides the view.
 
 The layout manager owns placement, sizing, tab grouping, visibility and persistence. Components own their content and operational state. Use stable component instance IDs; multiple sessions from the same provider must remain independent.
+
+The canvas stores a binary tree of zones and splits. Zones have stable numeric
+IDs. Splits store an axis, divider ratio, and two child nodes. Tab membership
+and selection are keyed by zone ID. `splitCanvasZone(group, edge, key?)` creates
+a sibling zone in the requested direction and can place an existing tab in it.
+`moveCanvasItem(key, group)` moves a tab into an existing zone. An emptied
+source zone collapses unless it holds tabs awaiting restoration. The View
+menu also closes explicitly created empty zones.
+
+`DockSplit` recursively lays out zone shells. The canvas measures those shells
+and positions its independently keyed view hosts over them. Use the placement
+commands for drop interactions so the view hosts stay mounted. During a tab
+drag, directional and center targets appear over the zone under the pointer;
+the highlighted region previews the drop. Direct edge and center drops also
+use the same commands.
 
 Persist layout data and component state under independent, versioned schemas.
 Store dock groups, split positions, and the selected view per workspace when

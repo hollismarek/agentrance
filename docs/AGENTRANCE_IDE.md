@@ -70,7 +70,7 @@ cause IDE processes or storage to inherit or overwrite standalone state.
   it as a saved workspace. Workspaces from older builds need this approval
   once. A workspace remembers open
   documents, chat tabs, the Terminal tab, tab order and selection, and
-  Explorer layout. Documents reopen from disk in Source or Markdown Preview
+  Explorer layout. Documents reopen from disk in Code or Markdown Preview
   mode. A chat with saved messages reopens its transcript. A blank chat tab
   remembers its provider. Terminal and chat tabs reopen without starting a
   shell or connecting to a provider. Unsaved edits and unsent drafts stay in
@@ -80,8 +80,8 @@ cause IDE processes or storage to inherit or overwrite standalone state.
   and revokes its saved-folder approval. Tabs that fail to load are retained
   for the next workspace restore. Use **Remove** in the restore notice to
   stop retrying a tab. Switching workspaces asks before closing
-  live sessions or discarding drafts. Future dock groups belong to the
-  workspace’s layout, independently of component state.
+  live sessions or discarding drafts. Each workspace also remembers the nested
+  canvas zones, their selected tabs, split directions, and divider positions.
 - `apps/agentrance-ide` contains a Svelte/TypeScript frontend and a Tauri 2/Rust
   app. The explorer opens a local folder through the native picker and browses
   its subfolders. Select a UTF-8 file to edit it in Monaco. Save with the
@@ -96,9 +96,13 @@ cause IDE processes or storage to inherit or overwrite standalone state.
   Terminal. The toolbar opens Terminal or a chat picker; Explorer file
   selection opens a document tab. Hiding a chat or Terminal tab keeps its
   component mounted and live work intact; **End Chat** explicitly terminates
-  that chat session. The Explorer remains a separate,
-  resizable left dock. User-created canvas splits and moving the Explorer to
-  the right are not implemented yet.
+  that chat session. Use the **View** menu to split a zone in any direction
+  or move the selected tab between zones. Alternatively, drag a tab over a
+  zone and use the directional targets to split it, or the center target to
+  join it. A highlight previews the destination. An emptied zone collapses.
+  Each zone shows its selected view. Drag a divider or focus it and use the
+  arrow keys.
+  The Explorer remains a separate, resizable left dock.
   The Agent Chat toolbar picker offers a new chat, chats currently hidden from
   the canvas, and saved chat history. Chat controls are not consolidated into a
   shared Agent Chat pane. Canvas tabs appear only for views that have been

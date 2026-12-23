@@ -10,48 +10,29 @@ on:
           - agent-desk
           - agentrance-ide
 
+      platform:
+        description: Platforms to package
+        type: choice
+        default: all
+        options:
+          - all
+          - macos
+
 permissions:
   contents: read
 
 jobs:
   package:
-    name: ${{ matrix.name }}
+    name: ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Linux x64
-            runner: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            bundles: deb,appimage
-            config: '{}'
-            artifact: linux-x64
-            files: |
-              **/bundle/deb/*.deb
-              **/bundle/appimage/*.AppImage
-          - name: macOS Apple Silicon
-            runner: macos-15
-            target: aarch64-apple-darwin
-            bundles: dmg
-            config: '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
-            artifact: macos-arm64
-            files: '**/bundle/dmg/*.dmg'
-          - name: macOS Intel
-            runner: macos-15-intel
-            target: x86_64-apple-darwin
-            bundles: dmg
-            config: '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
-            artifact: macos-intel
-            files: '**/bundle/dmg/*.dmg'
-          - name: Windows x64
-            runner: windows-2022
-            target: x86_64-pc-windows-msvc
-            bundles: nsis
-            config: '{"bundle":{"windows":{"nsis":{"installMode":"currentUser"}}}}'
-            artifact: windows-x64
-            files: '**/bundle/nsis/*-setup.exe'
+        runner: ${{ fromJSON(inputs.platform == 'macos' && '["macos-15","macos-15-intel"]' || '["ubuntu-22.04","macos-15","macos-15-intel","windows-2022"]') }}
+    env:
+      RUST_TARGET: ${{ matrix.runner == 'macos-15' && 'aarch64-apple-darwin' || matrix.runner == 'macos-15-intel' && 'x86_64-apple-darwin' || matrix.runner == 'windows-2022' && 'x86_64-pc-windows-msvc' || 'x86_64-unknown-linux-gnu' }}
+      BUNDLES: ${{ startsWith(matrix.runner, 'macos-') && 'dmg' || matrix.runner == 'windows-2022' && 'nsis' || 'deb,appimage' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -66,7 +47,7 @@ jobs:
       - name: Set up Rust target
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal --target "${{ matrix.target }}"
+          rustup toolchain install stable --profile minimal --target "$RUST_TARGET"
           rustup default stable
       - run: npm ci
       - run: npm test
@@ -74,12 +55,16 @@ jobs:
       - name: Build pilot packages
         shell: bash
         env:
-          BUNDLE_CONFIG: ${{ matrix.config }}
-        run: npm run tauri --workspace "${{ inputs.application }}" -- build --ci --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --config "$BUNDLE_CONFIG" -- --locked
+          BUNDLE_CONFIG: ${{ runner.os == 'macOS' && '{"bundle":{"macOS":{"signingIdentity":"-"}}}' || runner.os == 'Windows' && '{"bundle":{"windows":{"nsis":{"installMode":"currentUser"}}}}' || '{}' }}
+        run: npm run tauri --workspace "${{ inputs.application }}" -- build --ci --target "$RUST_TARGET" --bundles "$BUNDLES" --config "$BUNDLE_CONFIG" -- --locked
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.application == 'agent-desk' && 'Agentrance' || 'Agentrance-IDE' }}-${{ matrix.artifact }}
-          path: ${{ matrix.files }}
+          name: ${{ inputs.application == 'agent-desk' && 'Agentrance' || 'Agentrance-IDE' }}-${{ matrix.runner == 'macos-15' && 'macos-arm64' || matrix.runner == 'macos-15-intel' && 'macos-intel' || matrix.runner == 'windows-2022' && 'windows-x64' || 'linux-x64' }}
+          path: |
+            target/*/release/bundle/dmg/*.dmg
+            target/*/release/bundle/deb/*.deb
+            target/*/release/bundle/appimage/*.AppImage
+            target/*/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
           retention-days: 14

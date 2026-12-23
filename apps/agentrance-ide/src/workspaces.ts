@@ -1,14 +1,18 @@
-export type WorkspaceTab =
+import { zones, type CanvasGroup, type DockNode } from './canvasLayout';
+
+export type WorkspaceTab = (
   | { kind: 'document'; path: string; preview?: boolean }
   | { kind: 'chat'; sessionId: string }
   | { kind: 'new-chat'; providerId: string }
-  | { kind: 'terminal' };
+  | { kind: 'terminal' }) & { group?: CanvasGroup };
 
 export type WorkspaceLayout = { version: 2; explorerHidden: boolean; explorerRatio: number };
 export type Workspace = {
   project: string;
   tabs: WorkspaceTab[];
-  activeIndex: number;
+  selectedIndexes: Record<number, number>;
+  focusedGroup: CanvasGroup;
+  tree: DockNode;
   layout: WorkspaceLayout;
 };
 
@@ -36,41 +40,72 @@ function workspaceTab(value: unknown): WorkspaceTab | undefined {
   }
 }
 
+function readTree(value: unknown, ids = new Set<number>(), depth = 0): DockNode | null {
+  if (!record(value) || depth > 32) return null;
+  if (value.kind === 'zone') {
+    const id = value.id;
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0 || ids.has(id)) return null;
+    ids.add(id);
+    return { kind: 'zone', id };
+  }
+  if (value.kind !== 'split' || (value.axis !== 'horizontal' && value.axis !== 'vertical')) return null;
+  const first = readTree(value.first, ids, depth + 1);
+  const second = readTree(value.second, ids, depth + 1);
+  if (!first || !second) return first ?? second;
+  return { kind: 'split', axis: value.axis, ratio: ratio(value.ratio), first, second };
+}
+
+function ratio(value: unknown) {
+  return typeof value === 'number' && value > 0 && value < 1 ? value : 0.5;
+}
+
 export function readWorkspaces(): Workspace[] {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(storageKey) ?? 'null');
-    if (!record(saved) || saved.version !== 1 || !Array.isArray(saved.workspaces)) return [];
+    if (!record(saved) || (saved.version !== 1 && saved.version !== 2 && saved.version !== 3) || !Array.isArray(saved.workspaces)) return [];
     const projects = new Map<string, Workspace>();
     for (const value of saved.workspaces) {
       if (!record(value) || typeof value.project !== 'string' || !value.project.trim() ||
           projects.has(value.project) || !Array.isArray(value.tabs)) continue;
       const tabs: WorkspaceTab[] = [];
       const seen = new Map<string, number>();
-      let activeIndex = -1;
+      const first: DockNode = { kind: 'zone', id: 0 };
+      const oldSplit = value.split;
+      const tree: DockNode = saved.version === 3 ? readTree(value.tree) ?? first :
+        saved.version === 2 && (oldSplit === 'horizontal' || oldSplit === 'vertical')
+          ? { kind: 'split' as const, axis: oldSplit, ratio: ratio(value.divider), first, second: { kind: 'zone' as const, id: 1 } }
+          : first;
+      const ids = zones(tree);
+      const focusedGroup = typeof value.focusedGroup === 'number' && ids.includes(value.focusedGroup) ? value.focusedGroup : ids[0];
+      const selections: Record<string, unknown> = record(value.selectedIndexes) ? value.selectedIndexes :
+        Array.isArray(value.selectedIndexes) ? Object.fromEntries(value.selectedIndexes.entries()) : { 0: value.activeIndex };
+      const selectedIndexes: Record<number, number> = {};
       for (const [index, candidate] of value.tabs.entries()) {
         const tab = workspaceTab(candidate);
-        if (!tab) continue;
+        if (!tab || !record(candidate)) continue;
+        const group = typeof candidate.group === 'number' && ids.includes(candidate.group) ? candidate.group : ids[0];
+        tab.group = group;
         const key = tab.kind === 'document' ? `file:${tab.path}` :
           tab.kind === 'chat' ? `chat:${tab.sessionId}` : tab.kind === 'terminal' ? 'terminal' : undefined;
         if (key !== undefined) {
           const duplicate = seen.get(key);
           if (duplicate !== undefined) {
-            if (index === value.activeIndex) activeIndex = duplicate;
+            if (index === selections[group] && tabs[duplicate].group === group) selectedIndexes[group] = duplicate;
             continue;
           }
           seen.set(key, tabs.length);
         }
-        if (index === value.activeIndex) activeIndex = tabs.length;
+        if (index === selections[group]) selectedIndexes[group] = tabs.length;
         tabs.push(tab);
       }
       const layout = record(value.layout) && value.layout.version === 2 ? value.layout : {};
-      const ratio = layout.explorerRatio;
+      const explorerRatio = layout.explorerRatio;
       projects.set(value.project, {
-        project: value.project, tabs, activeIndex,
+        project: value.project, tabs, selectedIndexes, focusedGroup, tree,
         layout: {
           version: 2,
           explorerHidden: layout.explorerHidden === true,
-          explorerRatio: typeof ratio === 'number' && ratio >= 0.1 && ratio <= 0.9 ? ratio : 0.26,
+          explorerRatio: typeof explorerRatio === "number" && explorerRatio >= 0.1 && explorerRatio <= 0.9 ? explorerRatio : 0.26,
         },
       });
     }
@@ -81,5 +116,5 @@ export function readWorkspaces(): Workspace[] {
 }
 
 export function writeWorkspaces(workspaces: Workspace[]) {
-  localStorage.setItem(storageKey, JSON.stringify({ version: 1, workspaces }));
+  localStorage.setItem(storageKey, JSON.stringify({ version: 3, workspaces }));
 }
