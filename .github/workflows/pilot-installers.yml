@@ -17,6 +17,7 @@ on:
         options:
           - all
           - macos
+          - windows
 
 permissions:
   contents: read
@@ -29,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(inputs.platform == 'macos' && '["macos-15","macos-15-intel"]' || '["ubuntu-22.04","macos-15","macos-15-intel","windows-2022"]') }}
+        runner: ${{ fromJSON(inputs.platform == 'macos' && '["macos-15","macos-15-intel"]' || inputs.platform == 'windows' && '["windows-2022"]' || '["ubuntu-22.04","macos-15","macos-15-intel","windows-2022"]') }}
     env:
       RUST_TARGET: ${{ matrix.runner == 'macos-15' && 'aarch64-apple-darwin' || matrix.runner == 'macos-15-intel' && 'x86_64-apple-darwin' || matrix.runner == 'windows-2022' && 'x86_64-pc-windows-msvc' || 'x86_64-unknown-linux-gnu' }}
       BUNDLES: ${{ startsWith(matrix.runner, 'macos-') && 'dmg' || matrix.runner == 'windows-2022' && 'nsis' || 'deb,appimage' }}
