@@ -69,7 +69,8 @@ pub async fn connection_diagnostics(
             json!({"name":server["name"],"status":server["status"],"toolCount":server["toolCount"]})
         }).collect::<Vec<_>>()
     });
-    json!({"app":build,"launch":client.launch_diagnostics,"mcp":mcp})
+    let memory = client.process_memory().await;
+    json!({"app":build,"launch":client.launch_diagnostics,"mcp":mcp,"providerMemory":memory})
 }
 
 #[cfg(test)]

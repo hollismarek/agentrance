@@ -81,7 +81,7 @@ cause IDE processes or storage to inherit or overwrite standalone state.
   for the next workspace restore. Use **Remove** in the restore notice to
   stop retrying a tab. Switching workspaces asks before closing
   live sessions or discarding drafts. Each workspace also remembers the nested
-  canvas zones, their selected tabs, split directions, and divider positions.
+  canvas zones, collapsed zones, their selected tabs, split directions, and divider positions.
 - `apps/agentrance-ide` contains a Svelte/TypeScript frontend and a Tauri 2/Rust
   app. The explorer opens a local folder through the native picker and browses
   its subfolders. Select a UTF-8 file to edit it in Monaco. Save with the
@@ -100,8 +100,10 @@ cause IDE processes or storage to inherit or overwrite standalone state.
   or move the selected tab between zones. Alternatively, drag a tab over a
   zone and use the directional targets to split it, or the center target to
   join it. A highlight previews the destination. An emptied zone collapses.
-  Each zone shows its selected view. Drag a divider or focus it and use the
-  arrow keys.
+  Each zone shows its selected view. Drag tabs within a zone to reorder them,
+  or use Alt+Shift+Left/Right on a focused tab. Use the collapse button in a
+  zone header to hide all its views; its edge button restores the zone without
+  ending its sessions. Drag a divider or focus it and use the arrow keys.
   The Explorer remains a separate, resizable left dock.
   The Agent Chat toolbar picker offers a new chat, chats currently hidden from
   the canvas, and saved chat history. Chat controls are not consolidated into a

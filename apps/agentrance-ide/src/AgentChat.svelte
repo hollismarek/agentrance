@@ -60,6 +60,33 @@
   let closing = $state(false);
   let cancelling = $state(false);
   let connected = $state(false);
+  let memoryReading = $state('');
+  let readingMemory = $state(false);
+  let memoryGeneration = 0;
+  function resetMemory() {
+    memoryGeneration++;
+    memoryReading = '';
+    readingMemory = false;
+  }
+  async function readProviderMemory() {
+    const id = session?.id;
+    if (!id) return;
+    const generation = memoryGeneration;
+    readingMemory = true;
+    try {
+      const sample = await invoke<{
+        pssKiB: number; swapPssKiB: number; sampledProcesses: number; observedProcesses: number;
+      } | null>('chat_process_memory', { id });
+      if (generation !== memoryGeneration) return;
+      memoryReading = sample?.sampledProcesses
+        ? `${(sample.pssKiB / 1024).toFixed(1)} MiB PSS · ${(sample.swapPssKiB / 1024).toFixed(1)} MiB proportional swap · ${sample.sampledProcesses}/${sample.observedProcesses} processes · ${new Date().toLocaleTimeString()}`
+        : 'Provider memory is unavailable. Sampling requires access to Linux process metrics.';
+    } catch (error) {
+      if (generation === memoryGeneration) memoryReading = String(error);
+    } finally {
+      if (generation === memoryGeneration) readingMemory = false;
+    }
+  }
   let agentState = $state<AgentState>();
   let changingSelection = $state(false);
   let selectionWarning = $state('');
@@ -102,6 +129,7 @@
   async function connect(resume: boolean) {
     if (!session || projectBusy || session.project !== project || connecting || closing || connected) return;
     const { id, providerId } = session;
+    resetMemory();
     connecting = true;
     error = '';
     permissions = [];
@@ -128,6 +156,7 @@
       } else if (event.kind === 'history_error') {
         historyError = 'Could not save part of this transcript: ' + event.data;
       } else {
+        resetMemory();
         connected = false;
         permissions = [];
         error = 'Provider disconnected.';
@@ -277,10 +306,14 @@
       <span class="session-info">
         {session.name} · {session.project} · {connecting ? 'Connecting…' : connected ? 'Connected' : 'History'}
       </span>
+      {#if connected}
+        <button type="button" disabled={readingMemory || closing} onclick={readProviderMemory}>Sample memory</button>
+      {/if}
       <button class="end-chat" type="button" disabled={closing || changingSelection} onclick={onEnd}>
         End Chat
       </button>
     </div>
+    {#if connected && memoryReading}<p role="status">{memoryReading}</p>{/if}
   {:else}
     <div class="session setup">
       {#if providers.length}

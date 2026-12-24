@@ -13,6 +13,7 @@ export type Workspace = {
   selectedIndexes: Record<number, number>;
   focusedGroup: CanvasGroup;
   tree: DockNode;
+  collapsedZones: CanvasGroup[];
   layout: WorkspaceLayout;
 };
 
@@ -76,6 +77,9 @@ export function readWorkspaces(): Workspace[] {
           ? { kind: 'split' as const, axis: oldSplit, ratio: ratio(value.divider), first, second: { kind: 'zone' as const, id: 1 } }
           : first;
       const ids = zones(tree);
+      const savedCollapsed = value.collapsedZones;
+      const collapsedZones = Array.isArray(savedCollapsed)
+        ? ids.filter((id) => savedCollapsed.includes(id)) : [];
       const focusedGroup = typeof value.focusedGroup === 'number' && ids.includes(value.focusedGroup) ? value.focusedGroup : ids[0];
       const selections: Record<string, unknown> = record(value.selectedIndexes) ? value.selectedIndexes :
         Array.isArray(value.selectedIndexes) ? Object.fromEntries(value.selectedIndexes.entries()) : { 0: value.activeIndex };
@@ -101,7 +105,7 @@ export function readWorkspaces(): Workspace[] {
       const layout = record(value.layout) && value.layout.version === 2 ? value.layout : {};
       const explorerRatio = layout.explorerRatio;
       projects.set(value.project, {
-        project: value.project, tabs, selectedIndexes, focusedGroup, tree,
+        project: value.project, tabs, selectedIndexes, focusedGroup, tree, collapsedZones,
         layout: {
           version: 2,
           explorerHidden: layout.explorerHidden === true,

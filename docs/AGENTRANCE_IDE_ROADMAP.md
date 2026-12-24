@@ -149,15 +149,14 @@ does not restart processes; layout reset does not discard component state.
 
 - Add the [extension framework](AGENTRANCE_IDE_EXTENSIONS.md) incrementally,
   starting with project-tree contributions and a versioned out-of-process host.
-- Prototype the shared interfaces with .NET 10 on Linux. Extend that work with
-  [Windows .NET](AGENTRANCE_IDE_DOTNET_EXTENSION.md), starting with an
-  MSBuild-backed Solution Explorer for C# and VB.NET. Investigate
+- Use the [Tauri and Rust extension](AGENTRANCE_IDE_TAURI_EXTENSION.md) as the
+  first worker on Linux. Use the Agentrance monorepo to verify local manifest
+  registration, a Cargo/Tauri Explorer tree, a refresh command, and a build
+  task with diagnostics.
+- Develop the [.NET extension](AGENTRANCE_IDE_DOTNET_EXTENSION.md) on Windows.
+  Start with an MSBuild-backed Solution Explorer for C# and VB.NET. Investigate
   .NET Framework 4.7.2 debugger compatibility early, then add build and debug
   support around a representative Windows work solution.
-- Add the [Tauri and Rust extension](AGENTRANCE_IDE_TAURI_EXTENSION.md) as a
-  Linux-testable consumer of the shared project and task interfaces. Use the
-  Agentrance monorepo to verify app selection, development runs, clickable
-  build diagnostics, and sending task context to an agent.
 
 ## Agentrance Remote Companion (Future)
 

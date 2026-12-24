@@ -13,6 +13,7 @@ use tokio::{
 };
 const KIRO_ACCOUNT_USAGE: &str = "_kiro/account/getUsage";
 const DIAGNOSTIC_LIMIT: usize = 8192;
+const ACP_RETAINED_BUFFER_LIMIT: usize = 256 * 1024;
 #[derive(Default)]
 struct DiagnosticTail(std::collections::VecDeque<u8>);
 impl DiagnosticTail {
@@ -149,6 +150,8 @@ pub struct Client {
     turn_dispatch: AsyncMutex<()>,
     next: AtomicU64,
     child: Mutex<Child>,
+    #[cfg(unix)]
+    process_group: u32,
     emit: EventSink,
     emission_gate: Arc<Mutex<()>>,
     diagnostics: Arc<Mutex<DiagnosticTail>>,
@@ -281,6 +284,46 @@ fn usage_report(update: &Value, connection_id: &str) -> Option<Value> {
     Some(json!({"used":used,"size":size,"cost":cost,"agentranceConnectionId":connection_id}))
 }
 
+#[cfg(target_os = "linux")]
+fn sample_process_memory(root: u32) -> Option<Value> {
+    use std::{collections::HashSet, fs};
+
+    let mut children = HashMap::<u32, Vec<u32>>::new();
+    let mut members = vec![root];
+    let mut root_found = false;
+    for entry in fs::read_dir("/proc").ok()?.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else { continue };
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else { continue };
+        // The command name can contain spaces and parentheses.
+        let Some((_, fields)) = stat.rsplit_once(')') else { continue };
+        let mut fields = fields.split_whitespace().skip(1);
+        let Some(parent) = fields.next().and_then(|field| field.parse::<u32>().ok()) else { continue };
+        let Some(group) = fields.next().and_then(|field| field.parse::<u32>().ok()) else { continue };
+        root_found |= pid == root && group == root;
+        if group == root { members.push(pid); }
+        children.entry(parent).or_default().push(pid);
+    }
+    if !root_found { return None; }
+
+    let mut seen = HashSet::new();
+    let (mut pss, mut swap, mut sampled) = (0u64, 0u64, 0usize);
+    while let Some(pid) = members.pop() {
+        if !seen.insert(pid) { continue; }
+        if let Some(descendants) = children.remove(&pid) { members.extend(descendants); }
+        let Ok(rollup) = fs::read_to_string(format!("/proc/{pid}/smaps_rollup")) else { continue };
+        let field = |name| rollup.lines().find_map(|line| {
+            line.strip_prefix(name)?.split_whitespace().next()?.parse::<u64>().ok()
+        });
+        if let (Some(process_pss), Some(process_swap)) = (field("Pss:"), field("SwapPss:")) {
+            pss += process_pss;
+            swap += process_swap;
+            sampled += 1;
+        }
+    }
+    let sampled_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
+    Some(json!({"providerPid":root,"sampledAtMs":sampled_at,"pssKiB":pss,"swapPssKiB":swap,"sampledProcesses":sampled,"observedProcesses":seen.len()}))
+}
+
 impl Drop for Client {
     fn drop(&mut self) {
         self.shutdown();
@@ -295,6 +338,8 @@ impl Client {
         let mut command = Command::from(command);
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW; stdio remains piped.
+        #[cfg(unix)]
+        command.process_group(0);
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -359,17 +404,52 @@ impl Client {
             turn: Default::default(),
             turn_dispatch: Default::default(),
             next: AtomicU64::new(1),
+            #[cfg(unix)]
+            process_group: child.id().ok_or("Provider process ID unavailable")?,
             child: Mutex::new(child),
             emit: disconnect_emit,
             emission_gate,
             diagnostics: diagnostics.clone(),
             stderr_task: stderr_task.abort_handle(),
         });
+        let reader_client = Arc::downgrade(&client);
         tokio::spawn(async move {
-            let mut lines = BufReader::new(out).lines();
+            let mut stdout = BufReader::new(out);
+            let mut line = Vec::new();
             let mut kiro_compaction = None;
-            while let Ok(Some(line)) = lines.next_line().await {
-                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            let mut leader_check = tokio::time::interval(Duration::from_millis(100));
+            leader_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut drain_deadline = None;
+            let exit_reason = loop {
+                line.clear();
+                let bytes = loop {
+                    tokio::select! {
+                        bytes = stdout.read_until(b'\n', &mut line) => break bytes,
+                        _ = leader_check.tick(), if drain_deadline.is_none() => {
+                            let Some(client) = reader_client.upgrade() else { return };
+                            let exited = client.child.lock().ok().is_some_and(|mut child|
+                                child.try_wait().is_ok_and(|status| status.is_some()));
+                            if exited {
+                                drain_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(200));
+                            }
+                        }
+                        _ = async {
+                            if let Some(deadline) = drain_deadline {
+                                tokio::time::sleep_until(deadline).await;
+                            }
+                        }, if drain_deadline.is_some() => break Ok(0),
+                    }
+                };
+                match bytes {
+                    Ok(0) => break "Provider process exited",
+                    Err(_) => break "Could not read provider output",
+                    Ok(_) => {}
+                }
+                let parsed = serde_json::from_slice::<Value>(&line);
+                if line.capacity() > ACP_RETAINED_BUFFER_LIMIT {
+                    line = Vec::new();
+                }
+                let Ok(v) = parsed else {
                     continue;
                 };
                 if stopped.load(Ordering::SeqCst) {
@@ -607,20 +687,20 @@ impl Client {
                         let _ = request.tx.send(PromptReply { result, kiro_credits: request.kiro_credits });
                     }
                 }
-            }
+            };
             connected.store(false, Ordering::SeqCst);
             // stderr and stdout drain independently; allow final startup errors to
             // arrive without hanging on descendants that keep stderr open.
             let _ = tokio::time::timeout(Duration::from_millis(200), &mut stderr_task).await;
             stderr_task.abort();
-            let diagnostic = diagnostics.lock().unwrap_or_else(|e| e.into_inner()).describe("Provider process exited");
+            let diagnostic = diagnostics.lock().unwrap_or_else(|e| e.into_inner()).describe(exit_reason);
             for (_, request) in pending.lock().await.drain() {
                 let _ = request.tx.send(PromptReply {
                     result: Err(diagnostic.clone()), kiro_credits: request.kiro_credits,
                 });
             }
-            if !stopped.load(Ordering::SeqCst) {
-                emit("disconnected", Value::Null);
+            if let Some(client) = reader_client.upgrade() {
+                client.stop(true);
             }
         });
         Ok(client)
@@ -672,6 +752,17 @@ impl Client {
     pub fn is_connected(&self) -> bool {
         self.connected.load(Ordering::SeqCst) && !self.stopped.load(Ordering::SeqCst)
     }
+    pub async fn process_memory(&self) -> Option<Value> {
+        #[cfg(target_os = "linux")]
+        {
+            if !self.is_connected() { return None; }
+            let pid = self.child.lock().ok()?.id()?;
+            let sample = tokio::task::spawn_blocking(move || sample_process_memory(pid)).await.ok()?;
+            self.is_connected().then_some(sample).flatten()
+        }
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
     pub fn shutdown(&self) { self.stop(false); }
     fn stop(&self, notify: bool) {
         let _guard = self.emission_gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -679,6 +770,9 @@ impl Client {
         self.connected.store(false, Ordering::SeqCst);
         self.stderr_task.abort();
         if let Ok(mut child) = self.child.lock() {
+            #[cfg(unix)]
+            // The original process group can still contain helpers after the leader exits.
+            unsafe { libc::kill(-(self.process_group as libc::pid_t), libc::SIGKILL); }
             let _ = child.start_kill();
         }
         if notify { (self.emit)("disconnected", Value::Null); }
@@ -1400,6 +1494,90 @@ sys.stdin.read()
         assert!(!client.is_connected());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_stops_provider_descendants() {
+        let project = tempfile::tempdir().unwrap();
+        let provider = Provider {
+            id: "process-group".into(),
+            name: "Process group".into(),
+            executable: "/bin/sh".into(),
+            args: vec!["-c".into(), r#"read -r request
+                (while [ ! -e release ]; do sleep .01; done; touch survived) &
+                printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":true}'
+                wait"#.into()],
+            env: HashMap::new(),
+            path_additions: Vec::new(),
+            cwd: project.path().to_string_lossy().into_owned(),
+        };
+        let client = Client::start_transport(&provider, Arc::new(|_, _| {})).await.unwrap();
+        assert_eq!(client.request_with_timeout("ready", json!({}), Duration::from_secs(2))
+            .await.unwrap(), json!(true));
+        #[cfg(target_os = "linux")]
+        {
+            let sample = client.process_memory().await.unwrap();
+            assert!(sample["observedProcesses"].as_u64().unwrap() >= 2);
+            assert!(sample["sampledProcesses"].as_u64().unwrap() >= 1);
+            assert!(sample["pssKiB"].as_u64().unwrap() > 0);
+        }
+        client.shutdown();
+        std::fs::write(project.path().join("release"), "").unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!project.path().join("survived").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn provider_exit_cleans_up_helper_holding_stdout_open() {
+        let project = tempfile::tempdir().unwrap();
+        let provider = Provider {
+            id: "exit-with-helper".into(),
+            name: "Exit with helper".into(),
+            executable: "/bin/sh".into(),
+            args: vec!["-c".into(), r#"read -r request
+                (while [ ! -e release ]; do sleep .01; done; touch survived) &
+                printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":true}'
+                exit 0"#.into()],
+            env: HashMap::new(),
+            path_additions: Vec::new(),
+            cwd: project.path().to_string_lossy().into_owned(),
+        };
+        let disconnected = Arc::new(tokio::sync::Notify::new());
+        let notice = disconnected.clone();
+        let client = Client::start_transport(&provider, Arc::new(move |kind, _| {
+            if kind == "disconnected" { notice.notify_one(); }
+        })).await.unwrap();
+        assert_eq!(client.request_with_timeout("ready", json!({}), Duration::from_secs(2))
+            .await.unwrap(), json!(true));
+        tokio::time::timeout(Duration::from_secs(2), disconnected.notified()).await.unwrap();
+        std::fs::write(project.path().join("release"), "").unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!project.path().join("survived").exists());
+    }
+
+    #[tokio::test]
+    async fn large_valid_frame_keeps_the_connection_live() {
+        let provider = Provider {
+            id: "large-frame".into(),
+            name: "Large frame".into(),
+            executable: test_python(),
+            args: vec!["-u".into(), "-c".into(),
+                r#"import sys, json
+for line in sys.stdin:
+ request = json.loads(line)
+ result = "x" * (8 * 1024 * 1024 + 1) if request["method"] == "large" else "ok"
+ print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}))"#.into()],
+            env: HashMap::new(),
+            path_additions: Vec::new(),
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+        };
+        let client = Client::start_transport(&provider, Arc::new(|_, _| {})).await.unwrap();
+        let reply = client.request_with_timeout("large", json!({}), Duration::from_secs(5))
+            .await.unwrap();
+        assert_eq!(reply.as_str().unwrap().len(), 8 * 1024 * 1024 + 1);
+        assert_eq!(client.request("small", json!({})).await.unwrap(), json!("ok"));
+        client.shutdown();
+    }
     #[tokio::test]
     async fn timeout_disconnects_and_rejects_late_turns() {
         let p=Provider{id:"timeout".into(),name:"Timeout".into(),executable:test_python(),args:vec!["-u".into(),"-c".into(),"import sys,time; sys.stdin.readline(); time.sleep(.15); print('{\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"late\"}}}}'); time.sleep(1)".into()],env:HashMap::new(),path_additions: Vec::new(), cwd:std::env::temp_dir().to_string_lossy().into_owned()};

@@ -548,6 +548,7 @@ test('Session usage stays workspace-local while the approval badge tracks all wo
   await click('MCP servers');
   await act(async()=>{details.open=false});
   await act(async()=>publish('delta','See `src/main.ts:2–3` and [the file](/first/src/main.ts#L2C1-L3C4).',3));
+  await act(async()=>new Promise(resolve=>setTimeout(resolve,25)));
   const refs=document.querySelectorAll('.code-reference');
   assert.equal(refs.length,2);
   const clickedLink=refs[0];

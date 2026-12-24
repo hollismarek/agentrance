@@ -7,7 +7,7 @@ import {chatTitle} from './history';
 import type {Attachment} from './attachments';
 import type {ActivityEvent} from './activity';
 import {approvalEventKinds,pendingApprovals} from './approvalState';
-import {mergeEvents,connectionIsLive} from './sessionEvents';
+import {appendLiveEvents,mergeEvents,connectionIsLive} from './sessionEvents';
 import type {Provider, SavedSession, Session, TabColor} from './types';
 export type SessionStartup={id?:string};
 export function useSessions(onError: (message:string|string[]) => void, timeoutMinutes=30) {
@@ -35,15 +35,38 @@ export function useSessions(onError: (message:string|string[]) => void, timeoutM
   }).catch(e => onError(String(e))),[onError]);
   useEffect(() => {
     refresh();
+    const deltas = new Map<string, ActivityEvent[]>();
+    let deltaTimer: ReturnType<typeof setTimeout> | undefined;
+    function flushDeltas(){
+      clearTimeout(deltaTimer);
+      deltaTimer=undefined;
+      if(!deltas.size)return;
+      const batch=new Map(deltas);
+      deltas.clear();
+      setSessions(all=>all.map(s=>{
+        const events=batch.get(s.id);
+        return events?{...s,items:appendLiveEvents(s.items,events)}:s;
+      }));
+    }
     const subscription = listen<ActivityEvent & {session:string}>('agent-event',({payload:e}) => {
       if(deleted.current.has(e.session))return;
       if(e.kind==='user')void refresh();
       // session/new may emit identity/activity before the invocation returns.
       const buffered = earlyEvents.current.get(e.session);
       if (buffered) buffered.push(e);
+      if(e.kind==='delta'){
+        if(buffered)return;
+        const events=deltas.get(e.session)??[];
+        if(!events.length)deltas.set(e.session,events);
+        events.push(e);
+        if(events.length>=256)flushDeltas();
+        else deltaTimer??=setTimeout(flushDeltas,16);
+        return;
+      }
+      flushDeltas();
       setSessions(all=>all.map(s=>{
         if(s.id!==e.session)return s;
-        const items=mergeEvents(s.items,[e]);
+        const items=appendLiveEvents(s.items,[e]);
         const live=['disconnected','session_closed'].includes(e.kind)?false:s.live;
         const ended=['done','disconnected','session_closed'].includes(e.kind);
         const finishedReply=e.kind==='done'&&typeof e.data?.stopReason==='string'&&e.data.stopReason!=='cancelled';
@@ -62,7 +85,7 @@ export function useSessions(onError: (message:string|string[]) => void, timeoutM
     });
     listenersReady.current = Promise.all([subscription,errors,accepted]);
     listenersReady.current.catch(e => onError(String(e)));
-    return () => {subscription.then(f => f()).catch(()=>{});errors.then(f => f()).catch(()=>{});accepted.then(f=>f()).catch(()=>{})};
+    return () => {flushDeltas();subscription.then(f => f()).catch(()=>{});errors.then(f => f()).catch(()=>{});accepted.then(f=>f()).catch(()=>{})};
   },[refresh,onError]);
   async function fresh(provider:Provider,attempt?:SessionStartup) {
     await listenersReady.current;

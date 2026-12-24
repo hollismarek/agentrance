@@ -881,6 +881,14 @@ fn main() {
         .build(context)
         .expect("Agentrance failed")
         .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                let state = app.state::<AppState>();
+                tauri::async_runtime::block_on(async {
+                    for (_, client) in state.clients.lock().await.drain() {
+                        client.shutdown();
+                    }
+                });
+            }
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
                 if app.state::<AppState>().recovery_guard.load(std::sync::atomic::Ordering::SeqCst) {
                     api.prevent_exit();

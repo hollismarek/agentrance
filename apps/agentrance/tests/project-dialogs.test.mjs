@@ -1047,6 +1047,7 @@ test('copy connection diagnostics includes the live snapshot and omits raw capab
   assert.equal(command,'connection_diagnostics');
   assert.deepEqual(args,{id:'chat',connectionId:'connection'});
   return {app:{version:'0.1.0',channel:'Development'},launch:{executable:'/tools/agy',arguments:['acp'],directory:'/project'},
+   providerMemory:{pssKiB:2048,swapPssKiB:512,sampledProcesses:2,observedProcesses:2},
    mcp:[{name:'example',status:'connected',toolCount:2}]};
  };
  try{
@@ -1057,6 +1058,8 @@ test('copy connection diagnostics includes the live snapshot and omits raw capab
   assert.equal(report.launcher.executable,'/tools/agy');
   assert.equal(report.capabilities['MCP over HTTP'],true);
   assert.equal(report.providerReportedMcp[0].status,'connected');
+  assert.equal(report.providerMemory.pssKiB,2048);
+  assert.equal(report.providerMemory.swapPssKiB,512);
   assert.doesNotMatch(copied,/secret metadata/);
  }finally{await act(async()=>root.unmount())}
 });

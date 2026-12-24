@@ -16,3 +16,15 @@ export function connectionIsLive(events:ActivityEvent[]):boolean {
   }
   return live;
 }
+
+
+// Live history is already sorted by mergeEvents. Reconcile only when a
+// sequence is missing, repeated, or delivered out of order.
+export function appendLiveEvents(existing:ActivityEvent[],incoming:ActivityEvent[]):ActivityEvent[] {
+  let last=existing.length?existing.at(-1)?.seq:-Infinity;
+  for(const event of incoming){
+    if(last===undefined||event.seq===undefined||event.seq<=last)return mergeEvents(existing,incoming);
+    last=event.seq;
+  }
+  return existing.concat(incoming);
+}

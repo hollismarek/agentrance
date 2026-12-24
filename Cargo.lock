@@ -44,6 +44,7 @@ version = "0.1.0"
 dependencies = [
  "agentrance-project",
  "dunce",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
@@ -58,6 +59,7 @@ dependencies = [
  "agentrance-acp",
  "agentrance-project",
  "gtk",
+ "libc",
  "open",
  "portable-pty",
  "rusqlite",

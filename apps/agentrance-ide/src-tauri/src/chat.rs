@@ -330,6 +330,11 @@ async fn connect_chat(
 }
 
 #[tauri::command]
+pub async fn chat_process_memory(chat: State<'_, Chat>, id: String) -> Result<Option<Value>, String> {
+    Ok(chat.client(&id)?.process_memory().await)
+}
+
+#[tauri::command]
 pub async fn set_chat_selection(
     chat: State<'_, Chat>,
     id: String,

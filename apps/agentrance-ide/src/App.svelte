@@ -2,14 +2,15 @@
   import { invoke } from '@tauri-apps/api/core';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { onMount, tick, untrack } from 'svelte';
-  import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Code, Eye, FolderClosed, FolderOpen, PanelLeft, Save, SaveAll, Square, Terminal as TerminalIcon, MessagesSquare, X } from '@lucide/svelte';
+  import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Code, Eye, FolderClosed, FolderOpen, Minimize2, PanelLeft, Save, SaveAll, Square, Terminal as TerminalIcon, MessagesSquare, X } from '@lucide/svelte';
 
   import { parseProviders, type Provider } from '@agentrance/providers';
   import DockSplit from './DockSplit.svelte';
   import ProviderSettings from './ProviderSettings.svelte';
+  import ExtensionSettings from './ExtensionSettings.svelte';
   import { markdownHeadingSlug, resolveMarkdownLink } from './markdownLinks';
   import { readWorkspaces, writeWorkspaces, type Workspace, type WorkspaceLayout, type WorkspaceTab } from './workspaces';
-  import { zones, replaceZone, type CanvasGroup, type DockNode, type DockEdge } from './canvasLayout';
+  import { zones, replaceZone, visibleDockTree, zoneEdge, type CanvasGroup, type DockNode, type DockEdge, type VisibleDockNode } from './canvasLayout';
   import { fileIcon } from './fileIcon';
   import { appearanceKey, readAppearance, resolveTheme, type Appearance } from './theme';
 
@@ -141,6 +142,8 @@
   let focusedGroup = $state<CanvasGroup>(0);
   let canvasTree = $state<DockNode>({ kind: 'zone', id: 0 });
   let zoneIds = $derived(zones(canvasTree));
+  let collapsedZones = $state<CanvasGroup[]>([]);
+  let visibleTree = $derived(visibleDockTree(canvasTree, collapsedZones));
   const zoneElements = new Map<number, HTMLElement>();
   let zoneBounds = $state<Record<number, string>>({});
   let canvasGroupsElement: HTMLDivElement;
@@ -163,7 +166,8 @@
   let draggedCanvasKey = $state<string | null>(null);
   let canvasDrop = $state<CanvasDrop | null>(null);
   let dockGuide = $state<DockGuide | null>(null);
-  let activeCanvasKey = $derived(selectedKeys[focusedGroup]);
+  let tabDrop = $state<{ key: string; after: boolean } | null>(null);
+  let activeCanvasKey = $derived(collapsedZones.includes(focusedGroup) ? null : selectedKeys[focusedGroup]);
   let workspacePickerOpen = $state(false);
   let activeCanvasItem = $derived(canvasItems.find((item) => item.key === activeCanvasKey) ?? null);
   let chats = $state<ChatInstance[]>([]);
@@ -180,15 +184,38 @@
   let closingPaths = $state(new Set<string>());
 
   function canvasItemVisible(key: string) {
-    return !showWorkspacePicker && Object.values(selectedKeys).includes(key);
+    const item = canvasItems.find((entry) => entry.key === key);
+    return !!item && !showWorkspacePicker && !collapsedZones.includes(item.group) && selectedKeys[item.group] === key;
   }
 
   function selectCanvasItem(key: string) {
     const item = canvasItems.find((entry) => entry.key === key);
     if (!item) return;
     workspacePickerOpen = false;
+    if (collapsedZones.includes(item.group)) {
+      collapsedZones = collapsedZones.filter((id) => id !== item.group);
+    }
     focusedGroup = item.group;
     selectedKeys[item.group] = key;
+  }
+
+  function collapseCanvasZone(group: CanvasGroup) {
+    if (busy || collapsedZones.includes(group)) return;
+    collapsedZones = [...collapsedZones, group];
+    if (focusedGroup === group) {
+      focusedGroup = zoneIds.find((id) => !collapsedZones.includes(id)) ?? group;
+    }
+    void tick().then(() => document.getElementById('restore-zone-' + group)?.focus());
+  }
+
+  function restoreCanvasZone(group: CanvasGroup) {
+    if (busy || !collapsedZones.includes(group)) return;
+    collapsedZones = collapsedZones.filter((id) => id !== group);
+    focusedGroup = group;
+    const key = selectedKeys[group];
+    void tick().then(() => {
+      (key ? document.getElementById('canvas-tab-' + key) : zoneElements.get(group))?.focus();
+    });
   }
 
   function focusCanvasView(key: string) {
@@ -197,7 +224,7 @@
   }
 
   function splitCanvasZone(group: CanvasGroup, edge: DockEdge, key?: string) {
-    if (busy || !zoneIds.includes(group)) return;
+    if (busy || !zoneIds.includes(group) || collapsedZones.includes(group)) return;
     const id = Math.max(...zoneIds) + 1;
     const existing: DockNode = { kind: 'zone', id: group };
     const added: DockNode = { kind: 'zone', id };
@@ -219,8 +246,11 @@
     if (zoneIds.length < 2 || canvasItems.some((entry) => entry.group === group) ||
         deferredTabs.some(({ tab }) => tab.group === group)) return;
     canvasTree = replaceZone(canvasTree, group, null)!;
+    collapsedZones = collapsedZones.filter((id) => id !== group);
     delete selectedKeys[group];
-    if (focusedGroup === group) focusedGroup = zones(canvasTree)[0];
+    if (focusedGroup === group) {
+      focusedGroup = zones(canvasTree).find((id) => !collapsedZones.includes(id)) ?? zones(canvasTree)[0];
+    }
   }
 
   function moveCanvasItem(key: string, group: CanvasGroup) {
@@ -251,6 +281,36 @@
     draggedCanvasKey = null;
     canvasDrop = null;
     dockGuide = null;
+    tabDrop = null;
+  }
+
+  function tabDropAt(event: DragEvent) {
+    const source = canvasItems.find((item) => item.key === draggedCanvasKey);
+    if (!source || busy) return null;
+    const strip = zoneElements.get(source.group)?.querySelector<HTMLElement>('.canvas-tabs');
+    if (!strip) return null;
+    const rect = strip.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right ||
+        event.clientY < rect.top || event.clientY > rect.bottom) return null;
+    const tabs = Array.from(strip.querySelectorAll<HTMLElement>('.canvas-tab'));
+    for (const tab of tabs) {
+      const bounds = tab.getBoundingClientRect();
+      if (event.clientX <= bounds.right) {
+        const key = tab.dataset.canvasKey;
+        return key ? { key, after: event.clientX >= bounds.left + bounds.width / 2 } : null;
+      }
+    }
+    const key = tabs.at(-1)?.dataset.canvasKey;
+    return key ? { key, after: true } : null;
+  }
+
+  function reorderCanvasItem(key: string, targetKey: string, after: boolean) {
+    const sourceIndex = canvasItems.findIndex((item) => item.key === key);
+    const target = canvasItems.find((item) => item.key === targetKey);
+    if (sourceIndex < 0 || !target || canvasItems[sourceIndex].group !== target.group || key === targetKey) return;
+    const [item] = canvasItems.splice(sourceIndex, 1);
+    const targetIndex = canvasItems.findIndex((entry) => entry.key === targetKey);
+    canvasItems.splice(targetIndex + (after ? 1 : 0), 0, item);
   }
 
   function canvasDropAt(event: DragEvent): { guide: DockGuide; drop: CanvasDrop | null } | null {
@@ -310,6 +370,15 @@
   }
 
   function dragCanvasOver(event: DragEvent) {
+    const tabTarget = tabDropAt(event);
+    tabDrop = tabTarget;
+    if (tabTarget && event.dataTransfer) {
+      dockGuide = null;
+      canvasDrop = null;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      return;
+    }
     const target = canvasDropAt(event);
     dockGuide = target?.guide ?? null;
     canvasDrop = target?.drop ?? null;
@@ -319,12 +388,21 @@
   }
 
   function dropCanvasTab(event: DragEvent) {
-    const target = canvasDropAt(event)?.drop;
     const key = draggedCanvasKey;
-    if (!target || !key || event.dataTransfer?.getData('application/x-agentrance-canvas-tab') !== key) {
+    if (!key || event.dataTransfer?.getData('application/x-agentrance-canvas-tab') !== key) {
       endCanvasDrag();
       return;
     }
+    const tabTarget = tabDropAt(event);
+    if (tabTarget) {
+      event.preventDefault();
+      reorderCanvasItem(key, tabTarget.key, tabTarget.after);
+      endCanvasDrag();
+      void tick().then(() => document.getElementById('canvas-tab-' + key)?.focus());
+      return;
+    }
+    const target = canvasDropAt(event)?.drop;
+    if (!target) { endCanvasDrag(); return; }
     event.preventDefault();
     if (target.edge) splitCanvasZone(target.group, target.edge, key);
     else moveCanvasItem(key, target.group);
@@ -345,7 +423,7 @@
     const bounds: Record<number, string> = {};
     for (const [id, element] of zoneElements) {
       const rect = element.getBoundingClientRect();
-      const strip = element.querySelector('.canvas-tabs')?.getBoundingClientRect().height ?? 0;
+      const strip = element.querySelector('.canvas-zone-header')?.getBoundingClientRect().height ?? 0;
       bounds[id] = `left:${rect.left - root.left}px;top:${rect.top - root.top + strip}px;width:${rect.width}px;height:${Math.max(0, rect.height - strip)}px`;
     }
     zoneBounds = bounds;
@@ -385,6 +463,21 @@
     return label;
   }
 
+  function zoneLabel(group: CanvasGroup) {
+    const items = canvasItems.filter((item) => item.group === group);
+    const item = items.find((entry) => entry.key === selectedKeys[group]) ?? items[0];
+    if (!item) return 'Empty zone';
+    const chat = item.kind === 'chat' ? chats.find((entry) => entry.id === item.chatId) : undefined;
+    const name = item.kind === 'document' ? item.path.split(/[\\/]/).at(-1) ?? item.path
+      : item.kind === 'terminal' ? 'Terminal' : chat ? chatDisplayName(chat) : 'Chat';
+    return items.length > 1 ? `${name} +${items.length - 1}` : name;
+  }
+
+  function zonePending(group: CanvasGroup) {
+    return canvasItems.reduce((total, item) => item.group === group && item.kind === 'chat'
+      ? total + (chats.find((chat) => chat.id === item.chatId)?.pending ?? 0) : total, 0);
+  }
+
   function canvasPanelId(item: CanvasItem) {
     return 'canvas-view-' + item.key;
   }
@@ -398,6 +491,17 @@
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     const item = canvasItems.find((entry) => entry.key === key);
     if (!item) return;
+    if (event.altKey && event.shiftKey && !busy && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      const group = canvasItems.filter((entry) => entry.group === item.group);
+      const index = group.indexOf(item);
+      const next = index + (event.key === 'ArrowLeft' ? -1 : 1);
+      event.preventDefault();
+      if (next >= 0 && next < group.length) {
+        reorderCanvasItem(key, group[next].key, next > index);
+        void tick().then(() => document.getElementById('canvas-tab-' + key)?.focus());
+      }
+      return;
+    }
     if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
       event.preventDefault();
       selectCanvasItem(key);
@@ -508,6 +612,7 @@
   let settingsStartAppearance = $state<Appearance>('system');
   let settingsSaved = false;
   let settingsSaving = $state(false);
+  let extensionTesting = $state(false);
 
   let providers = $state<Provider[]>([]);
   let timeout = $state(30);
@@ -586,12 +691,12 @@
   }
 
   function closeSettings() {
-    if (settingsSaving) return;
+    if (settingsSaving || extensionTesting) return;
     settingsDialog.close();
   }
 
   function cancelSettingsClose(event: Event) {
-    if (settingsSaving) event.preventDefault();
+    if (settingsSaving || extensionTesting) event.preventDefault();
   }
 
   function settingsClosed() {
@@ -1089,6 +1194,7 @@
     const layout = { ...workspaceLayout };
     const tabs: WorkspaceTab[] = [];
     const tree = untrack(() => $state.snapshot(canvasTree));
+    const collapsed = [...collapsedZones];
     const focus = focusedGroup;
     const selected: Record<number, WorkspaceTab> = {};
     for (const item of canvasItems) {
@@ -1119,7 +1225,7 @@
       }));
       for (const { index, tab } of deferredTabs) tabs.splice(index, 0, tab);
       const workspace: Workspace = {
-        project, tabs, layout, tree, focusedGroup: focus,
+        project, tabs, layout, tree, collapsedZones: collapsed, focusedGroup: focus,
         selectedIndexes: Object.fromEntries(Object.entries(selected).map(([id, tab]) => [id, tabs.indexOf(tab)])),
       };
       const index = workspaces.findIndex((entry) => entry.project === workspace.project);
@@ -1171,6 +1277,7 @@
     }
     selectedKeys = Object.fromEntries(zones(canvasTree).map((id) =>
       [id, selected[id] ?? canvasItems.find((item) => item.group === id)?.key ?? null]));
+    collapsedZones = workspace.collapsedZones;
     focusedGroup = workspace.focusedGroup;
 
   }
@@ -1209,6 +1316,7 @@
       selectedKeys = {};
       focusedGroup = 0;
       canvasTree = { kind: 'zone', id: 0 };
+      collapsedZones = [];
       workspacePickerOpen = false;
       folders = {};
       projectRevision++;
@@ -1329,7 +1437,7 @@
       <div class="menu-items">
         <button onclick={toggleExplorer}>{explorerVisible ? 'Hide Explorer' : 'Show Explorer'}</button>
         {#each ['left', 'right', 'top', 'bottom'] as edge}
-          <button disabled={!listing || busy || showWorkspacePicker} onclick={() => splitCanvasZone(focusedGroup, edge as DockEdge)}>
+          <button disabled={!listing || busy || showWorkspacePicker || collapsedZones.includes(focusedGroup)} onclick={() => splitCanvasZone(focusedGroup, edge as DockEdge)}>
             Split Zone {edge === 'top' ? 'Above' : edge === 'bottom' ? 'Below' : edge === 'left' ? 'Left' : 'Right'}
           </button>
         {/each}
@@ -1442,7 +1550,7 @@
   </details>
 {/if}
 
-{#snippet dockNode(node: DockNode)}
+{#snippet dockNode(node: VisibleDockNode)}
   {#if node.kind === 'zone'}
     {#key node.id}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (Empty zones need keyboard focus for docking commands.) -->
@@ -1453,9 +1561,9 @@
     </div>
     {/key}
   {:else}
-    <DockSplit axis={node.axis}
-      label={'Resize dock split containing zones ' + zones(node).map((id) => zoneIds.indexOf(id) + 1).join(', ')}
-      firstMin={100} secondMin={100} bind:ratio={node.ratio} collapseOnNarrow={false}
+    <DockSplit axis={node.source.axis}
+      label={'Resize dock split containing zones ' + zones(node.source).filter((id) => !collapsedZones.includes(id)).map((id) => zoneIds.indexOf(id) + 1).join(', ')}
+      firstMin={100} secondMin={100} bind:ratio={node.source.ratio} collapseOnNarrow={false}
       onResizeEnd={() => { measureZones(); if (!busy) saveWorkspace(); }}>
       {#snippet first()}{@render dockNode(node.first)}{/snippet}
       {#snippet second()}{@render dockNode(node.second)}{/snippet}
@@ -1464,6 +1572,7 @@
 {/snippet}
 
 {#snippet canvasGroup(group: CanvasGroup)}
+          <div class="canvas-zone-header">
           <div class="canvas-tabs" role="tablist" aria-label={'Canvas group ' + (zoneIds.indexOf(group) + 1)}>
             {#each canvasItems.filter((entry) => entry.group === group) as item (item.key)}
               {@const chat = item.kind === 'chat' ? chats.find((entry) => entry.id === item.chatId) : undefined}
@@ -1475,10 +1584,14 @@
               {@const Icon = item.kind === 'document'
                 ? fileIcon(item.path)
                 : item.kind === 'terminal' ? TerminalIcon : MessagesSquare}
-              <div class="canvas-tab" class:active={canvasItemVisible(item.key)} role="presentation">
+              <div class="canvas-tab" class:active={canvasItemVisible(item.key)}
+                class:drop-before={tabDrop?.key === item.key && !tabDrop.after}
+                class:drop-after={tabDrop?.key === item.key && tabDrop.after}
+                data-canvas-key={item.key} role="presentation">
                 <button class="canvas-tab-select" id={'canvas-tab-' + item.key}
                   role="tab" aria-selected={canvasItemVisible(item.key)}
                   aria-controls={canvasPanelId(item)} tabindex={selectedKeys[group] === item.key ? 0 : -1}
+                  aria-keyshortcuts="Alt+Shift+ArrowLeft Alt+Shift+ArrowRight"
                   title={item.kind === 'document' ? item.path : chat?.project ?? label}
                   draggable={!busy} ondragstart={(event) => startCanvasDrag(event, item.key)}
                   ondragend={endCanvasDrag}
@@ -1513,8 +1626,33 @@
               </div>
             {/each}
           </div>
+          <button class="canvas-zone-collapse" disabled={busy}
+            aria-label={'Collapse dock zone ' + (zoneIds.indexOf(group) + 1)}
+            title="Collapse dock zone" onclick={() => collapseCanvasZone(group)}>
+            <Minimize2 size={14} aria-hidden="true" />
+          </button>
+          </div>
   {#if !selectedKeys[group]}
     <p class="canvas-empty">{zoneIds.length > 1 ? 'Drag a tab here or use the View menu.' : 'Select a file in Explorer or open a tool from the toolbar.'}</p>
+  {/if}
+{/snippet}
+
+{#snippet dockShelf(edge: DockEdge)}
+  {@const groups = collapsedZones.filter((id) => zoneEdge(canvasTree, id) === edge)}
+  {#if groups.length}
+    <div class="dock-shelf" class:vertical-shelf={edge === 'left' || edge === 'right'}
+      style:grid-area={edge} role="group" aria-label={edge + ' collapsed dock zones'}>
+      {#each groups as group (group)}
+        <button id={'restore-zone-' + group} disabled={busy}
+          aria-label={'Restore dock zone ' + (zoneIds.indexOf(group) + 1) + ': ' + zoneLabel(group)}
+          title={'Restore ' + zoneLabel(group)} onclick={() => restoreCanvasZone(group)}>
+          <span>{zoneLabel(group)}</span>
+          {#if zonePending(group)}
+            <span class="canvas-pending" aria-label={zonePending(group) + ' pending approvals'}>{zonePending(group)}</span>
+          {/if}
+        </button>
+      {/each}
+    </div>
   {/if}
 {/snippet}
 
@@ -1570,6 +1708,11 @@
             {/if}
           </section>
         {/if}
+        <div class="canvas-layout" hidden={showWorkspacePicker}>
+        {@render dockShelf('top')}
+        {@render dockShelf('left')}
+        {@render dockShelf('right')}
+        {@render dockShelf('bottom')}
         <!-- svelte-ignore a11y_no_static_element_interactions (Keyboard tab moves are available through the View menu and tab shortcuts.) -->
         <div class="canvas-groups" bind:this={canvasGroupsElement} hidden={showWorkspacePicker}
           ondragover={dragCanvasOver} ondrop={dropCanvasTab}
@@ -1577,9 +1720,14 @@
             if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
               canvasDrop = null;
               dockGuide = null;
+              tabDrop = null;
             }
           }}>
-          {@render dockNode(canvasTree)}
+          {#if visibleTree}
+            {@render dockNode(visibleTree)}
+          {:else}
+            <p class="canvas-empty">Restore a dock zone to continue.</p>
+          {/if}
               {#each openFiles as document (document.path)}
                 {@const key = 'document:' + document.path}
                 {@const placement = canvasPanelPlacement(key)}
@@ -1658,6 +1806,7 @@
             </div>
           {/if}
         </div>
+        </div>
       </section>
     {/snippet}
   </DockSplit>
@@ -1697,7 +1846,7 @@
   <div class="settings-titlebar">
     <h2 id="settings-title">Settings</h2>
     <button class="settings-close" type="button" aria-label="Close Settings"
-      title="Close Settings" disabled={settingsSaving} onclick={closeSettings}>
+      title="Close Settings" disabled={settingsSaving || extensionTesting} onclick={closeSettings}>
       <X size={16} aria-hidden="true" />
     </button>
   </div>
@@ -1714,12 +1863,13 @@
     {#if providerError}<p class="error" role="alert">{providerError}</p>{/if}
     <ProviderSettings initial={providers} {timeout} open={settingsOpen}
       onSave={saveSettings} onSavingChange={(saving) => { settingsSaving = saving; }} />
+    <ExtensionSettings bind:testing={extensionTesting} open={settingsOpen} project={listing?.project ?? null} />
   </div>
   <div class="settings-footer">
-    <button class="settings-save" type="submit" form="provider-settings" disabled={settingsSaving}>
+    <button class="settings-save" type="submit" form="provider-settings" disabled={settingsSaving || extensionTesting}>
       {settingsSaving ? 'Saving…' : 'Save'}
     </button>
-    <button class="settings-cancel" type="button" disabled={settingsSaving} onclick={closeSettings}>
+    <button class="settings-cancel" type="button" disabled={settingsSaving || extensionTesting} onclick={closeSettings}>
       Cancel
     </button>
   </div>
@@ -1915,8 +2065,21 @@
     font-size: .8em;
   }
   .canvas { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
-  .canvas-groups { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }
+  .canvas-layout {
+    display: grid; flex: 1; min-width: 0; min-height: 0;
+    grid-template: "top top top" auto "left center right" minmax(0, 1fr) "bottom bottom bottom" auto / auto minmax(0, 1fr) auto;
+  }
+  .canvas-layout[hidden] { display: none; }
+  .canvas-groups { grid-area: center; position: relative; display: flex; min-width: 0; min-height: 0; }
   .canvas-groups[hidden] { display: none; }
+  .dock-shelf { display: flex; min-width: 0; min-height: 0; overflow: auto; background: var(--surface-chrome); }
+  .dock-shelf.vertical-shelf { flex-direction: column; }
+  .dock-shelf button {
+    display: flex; align-items: center; gap: .35rem; flex: none; min-width: 0;
+    padding: .4rem .6rem; border: 1px solid var(--border); background: transparent; color: var(--text);
+  }
+  .dock-shelf.vertical-shelf button { writing-mode: vertical-rl; }
+  .dock-shelf button:hover { background: var(--hover); }
   .canvas-drop-preview {
     position: absolute; z-index: 5; box-sizing: border-box; pointer-events: none;
     border: 2px solid var(--accent);
@@ -1941,14 +2104,13 @@
   .dock-target.center { grid-area: 2 / 2; }
   .dock-target.right { grid-area: 2 / 3; }
   .dock-target.bottom { grid-area: 3 / 2; }
+  .canvas-zone-header { display: flex; flex: none; min-width: 0; height: 33px; background: var(--surface-chrome); border-bottom: 1px solid var(--border); box-sizing: border-box; }
   .canvas-tabs {
     display: flex;
-    flex: none;
-    height: 33px;
+    flex: 1;
+    min-width: 0;
     box-sizing: border-box;
     overflow-x: auto;
-    border-bottom: 1px solid var(--border);
-    background: var(--surface-chrome);
   }
   .canvas-tab {
     display: flex;
@@ -1959,6 +2121,8 @@
     border-inline-end: 1px solid var(--border);
   }
   .canvas-tab.active { background: var(--surface-editor); box-shadow: inset 0 -2px var(--accent); }
+  .canvas-tab.drop-before { box-shadow: inset 2px 0 var(--accent); }
+  .canvas-tab.drop-after { box-shadow: inset -2px 0 var(--accent); }
   .canvas-tab-select {
     display: flex;
     flex: 1;
@@ -1972,7 +2136,7 @@
   }
   .canvas-tab-select span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .canvas-tab-select[draggable="true"] { cursor: grab; }
-  .canvas-tab-preview, .canvas-tab-close {
+  .canvas-tab-preview, .canvas-tab-close, .canvas-zone-collapse {
     display: grid;
     flex: none;
     place-items: center;
@@ -1983,7 +2147,8 @@
     border-radius: var(--control-radius);
     background: transparent;
   }
-  .canvas-tab-preview:hover:not(:disabled), .canvas-tab-close:hover:not(:disabled) { background: var(--hover); }
+  .canvas-tab-preview:hover:not(:disabled), .canvas-tab-close:hover:not(:disabled),
+  .canvas-zone-collapse:hover:not(:disabled) { background: var(--hover); }
   .canvas-tab-preview:disabled { opacity: .5; }
   .workspace-picker { order: 1; flex: 1; min-height: 0; overflow: auto; padding: clamp(1rem, 5vw, 3rem); }
   .workspace-picker h2 { margin: 0 0 .75rem; font-size: 1.15rem; }

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {defaultProviders,parseProviders} from '../src/providers.ts';
 import {resolveProviderIcon} from '../src/providerIcons.ts';
-import {mergeEvents} from '../src/sessionEvents.ts';
+import {appendLiveEvents,mergeEvents} from '../src/sessionEvents.ts';
 test('default project uses runtime directory; custom existing settings are preserved',()=>{
  const defaults=defaultProviders('/tmp/project');assert.equal(defaults[0].cwd,'/tmp/project');
  const custom={...defaults[0],cwd:'/work/my-code',args:['acp','--model','custom'],env:{REGION:'local'}};
@@ -27,6 +27,12 @@ test('concurrent event emission is restored to storage order without duplicates'
  const e=(seq,kind)=>({seq,kind,data:null});
  const merged=mergeEvents([e(4,'done'),e(2,'tool')],[e(3,'permission_resolved'),e(2,'tool'),e(1,'permission')]);
  assert.deepEqual(merged.map(e=>e.seq),[1,2,3,4]);assert.equal(merged.length,4);
+});
+test('live append preserves order and reconciles repeated or late events',()=>{
+ const event=seq=>({seq,kind:'delta',data:String(seq)});
+ const existing=[event(1),event(3)];
+ assert.deepEqual(appendLiveEvents(existing,[event(4),event(5)]).map(e=>e.seq),[1,3,4,5]);
+ assert.deepEqual(appendLiveEvents(existing,[event(4),event(2),event(3)]).map(e=>e.seq),[1,2,3,4]);
 });
 test('history plus startup event buffering retains new events exactly once',()=>{
  const event={seq:1,kind:'tool',data:{toolCallId:'a'}};

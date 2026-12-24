@@ -21,6 +21,7 @@ scope.
 | Project model | Project detection, a typed tree of solutions/items, and updates when project metadata changes | Explorer presentation, navigation, document identity, and a filesystem view |
 | Tasks | Build, restore, test, or run descriptors with their project and configuration, plus normalized diagnostics where supported | Run controls, task lifecycle, output view, and links from diagnostics to files |
 | Debugging | Adapter discovery, launch and attach configurations, and adapter-specific settings | A common debug client, breakpoints, stepping, call stack, variables, and session views |
+| Commands | Command IDs, labels, and optional menu or toolbar placements | Native controls, enablement, and routing to the worker for the active workspace |
 | Language tools, later | Language-server launch information and supported project/language combinations | Editor integration for completion, navigation, and diagnostics |
 
 A manifest declares the extension ID and version, compatible host API versions,
@@ -29,6 +30,62 @@ declarative so opening a folder can identify relevant extensions without startin
 every extension. Start with native IDE panels and actions. Add custom extension
 views only when a feature needs a UI the built-in contribution types cannot
 express.
+
+## First-pass extension registration
+
+Users register a local extension by selecting its manifest in Settings. The
+manifest identifies the worker executable and arguments, supported platforms,
+activation rules, host API compatibility, and declared contributions. The IDE
+shows the extension and its capabilities before enabling it. Enable currently permits the explicit worker test. Workspace trust and automatic
+activation are planned.
+
+The manifest can advertise an alternate Explorer tree, build tasks, debugger
+support, and commands with menu or toolbar placements. The planned host will publish
+controls only for contribution types it supports and for workspaces where the
+extension is active. Commands use extension-scoped IDs and host-rendered
+controls. The planned first worker will exercise the tree, a build task, and a
+**Refresh Project Tree** command. Debugger declarations can be recognized
+before the host adds debugger launch and attach.
+
+The registration UI keeps the original manifest path and starts extensions
+disabled. Reload re-reads the manifest and disables the entry so changes can
+be reviewed. Remove unregisters the manifest and leaves the local files in
+place.
+
+With a project open, **Test Worker…** asks before launching an enabled
+extension in the current project directory. The probe sends one JSON-RPC 2.0
+`initialize` request over stdin, terminated by a newline. The parameters
+are `hostApiMajor` (currently 1), `projectRoot`, and the declared capability
+kinds. The worker must reply on stdout with the same request ID and a result
+containing `hostApiMajor` and a subset of `explorer`, `build`, `debugger`, and
+`command` that it supports. The probe accepts one response line up to 64 KiB
+and stops the direct worker process on completion, timeout, or cancellation.
+On Unix, cleanup also signals the worker’s process group. Windows descendant
+cleanup remains pending. It discards stderr. The probe does not invoke contribution methods.
+
+A minimal pilot manifest looks like this:
+
+```json
+{
+  "schemaVersion": 1,
+  "hostApiMajor": 1,
+  "id": "agentrance.cargo",
+  "name": "Cargo Workspace",
+  "version": "0.1.0",
+  "executable": "./target/debug/cargo-worker",
+  "args": [],
+  "platforms": ["linux"],
+  "activationFiles": ["Cargo.toml"],
+  "contributions": [
+    { "kind": "explorer", "label": "Cargo Workspace" },
+    { "kind": "build", "label": "Cargo Check" },
+    { "kind": "command", "id": "refresh-tree", "label": "Refresh Project Tree", "placement": "menu" }
+  ]
+}
+```
+
+The worker host resolves relative executable paths from the manifest’s
+directory.
 
 ## Process and protocol
 
@@ -108,12 +165,13 @@ One possible sequence for the first extension:
 
 1. **Host and project tree.** Define a minimal manifest and the versioned
    worker protocol. Exercise activation, cancellation, stale results, and
-   crashes with a fake worker. Prototype a .NET 10 project tree on Linux.
-   Verify C# and VB project membership against MSBuild as the Windows Solution
-   Explorer contribution takes shape.
+   crashes with a fake worker. Then use a small Rust console worker on Linux
+   to contribute a Cargo workspace tree using `cargo metadata`. Add Tauri app
+   entries where present and retain the regular Files view in Explorer.
 2. **Tasks.** Add structured task discovery, invocation, output, diagnostics,
-   and cancellation. Verify the extension can restore and build one real
-   Windows solution with its required tooling.
+   and cancellation. Exercise a Cargo check or build through the pilot worker.
+   Build the .NET worker on Windows and verify it with a real C# and VB.NET
+   solution and its required tooling.
 3. **Debugging.** Run the .NET Framework debugger feasibility check early.
    Add a small DAP client and native debugger views only after a compatible
    backend can launch or attach to a representative project.

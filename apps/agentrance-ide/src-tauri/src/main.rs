@@ -3,6 +3,7 @@
 mod chat;
 mod chat_history;
 mod file;
+mod extensions;
 mod project;
 mod terminal;
 
@@ -28,7 +29,13 @@ fn main() {
         .manage(project::OpenProject::default())
         .manage(chat::Chat::default())
         .manage(terminal::ProjectTerminal::default())
+        .manage(extensions::WorkerProbe::default())
         .invoke_handler(tauri::generate_handler![
+            extensions::test_extension_worker,
+            extensions::cancel_worker_probe,
+            extensions::list_extensions,
+            extensions::add_extension,
+            extensions::update_extension,
             project::select_project,
             project::open_project,
             project::forget_saved_project,
@@ -50,6 +57,7 @@ fn main() {
             chat_history::read_chat_history,
             chat::prompt_chat,
             chat::set_chat_selection,
+            chat::chat_process_memory,
             chat::cancel_chat,
             chat::decide_chat_permission,
             chat::close_chat,
@@ -66,6 +74,7 @@ fn main() {
         .expect("failed to build Agentrance IDE")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                app.state::<extensions::WorkerProbe>().cancel();
                 app.state::<terminal::ProjectTerminal>().stop(None);
                 let history = app.state::<chat_history::ChatHistory>();
                 for id in app.state::<chat::Chat>().close(None) {

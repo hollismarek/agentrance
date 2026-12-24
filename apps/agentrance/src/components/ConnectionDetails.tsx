@@ -66,7 +66,7 @@ export function ConnectionDetails({session}:{session:Session}){
   ['MCP over SSE',report.mcpSse,'Agentrance supplies no MCP servers'],
  ] as const;
  async function diagnostics(){
-  const snapshot=await invoke<{app:unknown;launch?:unknown;mcp?:unknown}>('connection_diagnostics',{
+  const snapshot=await invoke<{app:unknown;launch?:unknown;mcp?:unknown;providerMemory?:unknown}>('connection_diagnostics',{
    id:session.id,connectionId,
   });
   return JSON.stringify({
@@ -79,6 +79,7 @@ export function ConnectionDetails({session}:{session:Session}){
    capabilities:report.available?Object.fromEntries(rows.map(([label,advertised])=>[label,advertised])):null,
    approvalRequestObserved:report.permissionRequested,
    launcher:snapshot?.launch??null,
+   providerMemory:snapshot.providerMemory??null,
    providerReportedMcp:snapshot?.mcp??null,
   },null,2);
  }

@@ -56,6 +56,7 @@ jobs:
       - name: Build pilot packages
         shell: bash
         env:
+          NODE_OPTIONS: --max-old-space-size=4096
           BUNDLE_CONFIG: ${{ runner.os == 'macOS' && '{"bundle":{"macOS":{"signingIdentity":"-"}}}' || runner.os == 'Windows' && '{"bundle":{"windows":{"nsis":{"installMode":"currentUser"}}}}' || '{}' }}
         run: npm run tauri --workspace "${{ inputs.application }}" -- build --ci --target "$RUST_TARGET" --bundles "$BUNDLES" --config "$BUNDLE_CONFIG" -- --locked
       - name: Upload installers
