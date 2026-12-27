@@ -42,8 +42,8 @@
       pending: number;
       project?: string;
       sessionId?: string;
-      hasTranscript: boolean;
       canEnd: boolean;
+      readiness: string;
     }) => void;
   } = $props();
 
@@ -60,6 +60,8 @@
   let closing = $state(false);
   let cancelling = $state(false);
   let connected = $state(false);
+  let previousResponseActive = $state(false);
+  let connectionEvents: Channel<ChatEvent> | undefined;
   let memoryReading = $state('');
   let readingMemory = $state(false);
   let memoryGeneration = 0;
@@ -140,8 +142,8 @@
   loadInitialTranscript(untrack(() => saved));
   $effect(() => onState({
     name: session?.name ?? 'New Chat', pending: permissions.length,
-    project: session?.project, sessionId: session?.id, hasTranscript: turns.length > 0,
-    canEnd: !closing && !changingSelection,
+    project: session?.project, sessionId: session?.id,
+    canEnd: !closing && !changingSelection, readiness: compareAvailability(),
   }));
 
   $effect.pre(() => {
@@ -172,8 +174,11 @@
     agentState = undefined;
     selectionWarning = '';
     const events = new Channel<ChatEvent>();
+    connectionEvents = events;
+    let disconnected = false;
+    let opened = false;
     events.onmessage = (event) => {
-      if (session?.id !== id) return;
+      if (session?.id !== id || connectionEvents !== events) return;
       if (event.kind === 'delta') {
         const last = turns.at(-1);
         if (last?.role === 'assistant') last.text += event.data;
@@ -191,7 +196,8 @@
         selectionWarning = 'Could not save agent or model preferences: ' + event.data;
       } else if (event.kind === 'history_error') {
         historyError = 'Could not save part of this transcript: ' + event.data;
-      } else {
+      } else if (event.kind === 'disconnected') {
+        disconnected = true;
         resetMemory();
         connected = false;
         permissions = [];
@@ -202,18 +208,42 @@
       const result = await invoke<{ state: AgentState; warnings: string[] }>(
         'open_chat', { id, providerId, expectedProject: project, events, resume },
       );
-      if (session?.id !== id) return;
+      opened = true;
+      if (session?.id !== id || connectionEvents !== events) return;
       applyAgentState(result.state);
       if (result.warnings.length) selectionWarning = result.warnings.join(' ');
-      connected = !error;
+      connected = !disconnected;
+      previousResponseActive = false;
     } catch (reason) {
-      if (session?.id !== id) return;
+      if (session?.id !== id || connectionEvents !== events) return;
+      if (opened) {
+        await invoke('close_chat', { id }).catch(() => {});
+      }
       error = String(reason);
+      if (error.startsWith('This chat still has an active response.')) previousResponseActive = true;
       permissions = [];
       if (!resume) session = undefined;
     } finally {
       connecting = false;
     }
+  }
+
+  async function stopPreviousResponseAndReconnect() {
+    if (!session || connected || connecting || closing || projectBusy) return;
+    const { id } = session;
+    closing = true;
+    let stopped = false;
+    try {
+      if (!await invoke<boolean>('confirm_chat_close', { reconnecting: true })) return;
+      await invoke('close_chat', { id });
+      previousResponseActive = false;
+      stopped = session?.id === id;
+    } catch (reason) {
+      error = String(reason);
+    } finally {
+      closing = false;
+    }
+    if (stopped) await connect(true);
   }
 
   function applyAgentState(next: AgentState) {
@@ -241,15 +271,35 @@
     if (!event.repeat) event.currentTarget.form?.requestSubmit();
   }
 
+  export function workspaceSessionId() {
+    return session?.id;
+  }
+
+  export function compareAvailability() {
+    if (connecting) return 'Connecting';
+    if (!session || !connected) return 'Disconnected';
+    return sending || closing || changingSelection || projectBusy ? 'Busy' : 'Ready';
+  }
+
   async function send(event: SubmitEvent) {
     event.preventDefault();
-    if (!session || !connected || sending || closing || changingSelection || !draft.trim()) return;
-    const { id } = session;
+    if (!draft.trim() || compareAvailability() !== 'Ready') return;
     const text = draft;
+    draft = '';
+    await sendPrompt(text, true);
+  }
+
+  export async function sendComparePrompt(text: string, onDispatched: () => void) {
+    return sendPrompt(text, false, onDispatched);
+  }
+
+  async function sendPrompt(text: string, restoreDraft: boolean, onDispatched?: () => void) {
+    const availability = compareAvailability();
+    if (availability !== 'Ready' || !session) return 'Skipped · ' + availability;
+    const { id } = session;
     const pendingIndex = turns.length;
     sending = true;
     error = '';
-    draft = '';
     navigationAnchor = undefined;
     turns.push({ role: 'user', text });
     void tick().then(() => {
@@ -258,24 +308,33 @@
     const savedPrompt = new Channel<number>();
     savedPrompt.onmessage = (eventId) => {
       if (session?.id === id && turns[pendingIndex]?.role === 'user') turns[pendingIndex].eventId = eventId;
+      onDispatched?.();
     };
     try {
-      const eventId = await invoke<number | null>('prompt_chat', { id, text, timeoutMinutes: timeout, saved: savedPrompt });
+      const { eventId, stopReason } = await invoke<{ eventId: number | null; stopReason?: string | null }>(
+        'prompt_chat', { id, text, timeoutMinutes: timeout, saved: savedPrompt },
+      );
       if (session?.id === id && eventId != null) turns[pendingIndex].eventId = eventId;
+      onDispatched?.();
+      if (stopReason === 'cancelled') return 'Cancelled';
+      if (stopReason && stopReason !== 'end_turn') return 'Stopped · ' + stopReason.replaceAll('_', ' ');
+      return 'Completed';
     } catch (reason) {
       if (session?.id === id) {
         if (reason && typeof reason === 'object' && 'message' in reason &&
             typeof reason.message === 'string') {
           error = reason.message;
           if ('eventId' in reason && typeof reason.eventId === 'number') turns[pendingIndex].eventId = reason.eventId;
+          if ('dispatched' in reason && reason.dispatched === true) onDispatched?.();
           if ('dispatched' in reason && reason.dispatched === false) {
             turns.splice(pendingIndex, 1);
-            draft = draft ? text + '\n\n' + draft : text;
+            if (restoreDraft) draft = draft ? text + '\n\n' + draft : text;
           }
         } else {
           error = String(reason);
         }
       }
+      return 'Failed · ' + (reason && typeof reason === 'object' && 'message' in reason ? String(reason.message) : String(reason));
     } finally {
       if (session?.id === id) {
         sending = false;
@@ -302,7 +361,7 @@
   }
 
   export function hasLocalChatState(): boolean {
-    return sending || draft.trim().length > 0 || permissions.length > 0 || !!historyError;
+    return previousResponseActive || sending || draft.trim().length > 0 || permissions.length > 0 || !!historyError;
   }
 
   export async function requestClose(): Promise<'closed' | 'cancelled' | 'busy' | { error: string }> {
@@ -443,6 +502,10 @@
           <button type="button" disabled={connecting || !sessionProvider || project !== session.project || projectBusy || sending || closing}
             title={!sessionProvider ? 'Configure the original provider to continue' : 'Continue with the original provider'}
             onclick={() => connect(true)}>{connecting ? 'Connecting…' : 'Continue'}</button>
+          {#if previousResponseActive}
+            <button type="button" disabled={connecting || closing || projectBusy || !sessionProvider || project !== session.project}
+              onclick={stopPreviousResponseAndReconnect}>Stop Previous Response and Reconnect…</button>
+          {/if}
         {/if}
         {#if sending}<button type="button" disabled={cancelling} onclick={cancel}>{cancelling ? 'Stopping…' : 'Stop Response'}</button>{/if}
       </div>

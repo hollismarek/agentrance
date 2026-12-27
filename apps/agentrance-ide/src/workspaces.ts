@@ -2,7 +2,7 @@ import { zones, type CanvasGroup, type DockNode } from './canvasLayout';
 
 export type WorkspaceTab = (
   | { kind: 'document'; path: string; preview?: boolean }
-  | { kind: 'chat'; sessionId: string }
+  | { kind: 'chat'; sessionId: string; providerId?: string }
   | { kind: 'new-chat'; providerId: string }
   | { kind: 'terminal' }) & { group?: CanvasGroup };
 
@@ -32,7 +32,7 @@ function workspaceTab(value: unknown): WorkspaceTab | undefined {
       }
       return;
     case 'chat':
-      if (typeof value.sessionId === 'string' && value.sessionId) return { kind: 'chat', sessionId: value.sessionId };
+      if (typeof value.sessionId === 'string' && value.sessionId) return { kind: 'chat', sessionId: value.sessionId, providerId: typeof value.providerId === 'string' ? value.providerId : undefined };
       return;
     case 'new-chat':
       if (typeof value.providerId === 'string' && value.providerId) return { kind: 'new-chat', providerId: value.providerId };

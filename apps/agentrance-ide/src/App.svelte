@@ -112,13 +112,13 @@
     id: number;
     name: string;
     sessionId?: string;
-    hasTranscript?: boolean;
     providerId?: string;
     pending: number;
     project?: string;
     saved?: SavedTranscript;
     view?: ChatView;
     canEnd: boolean;
+    readiness?: string;
     ending: boolean;
   };
   type CanvasContent =
@@ -618,6 +618,93 @@
   let timeout = $state(30);
   let providerError = $state('');
   let newChatProviderAvailable = $derived(providers.some((provider) => provider.id === newChatProviderId));
+  let compareDialog: HTMLDialogElement;
+  let comparePrompt = $state('');
+  let compareSelected = $state<number[]>([]);
+  let compareRunning = $state(false);
+  let lastComparePrompt = $state('');
+  let compareResults = $state<{ id: number; name: string; status: string; dispatched: boolean }[]>([]);
+  let compareProject = $state<string>();
+  let compareChats = $derived(chats.filter((chat) =>
+    chat.project === listing?.project && canvasItems.some((item) => item.kind === 'chat' && item.chatId === chat.id)));
+  let compareRecipients = $derived(compareChats.filter((chat) => compareSelected.includes(chat.id)));
+  let canSendCompare = $derived(!busy && !compareRunning && compareProject === listing?.project &&
+    !!comparePrompt.trim() && compareRecipients.length > 0);
+
+  function handleCompareEnter(event: KeyboardEvent & { currentTarget: HTMLTextAreaElement }) {
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (!event.repeat && canSendCompare) event.currentTarget.form?.requestSubmit();
+  }
+
+  function openCompare() {
+    if (!listing || busy) return;
+    chatPickerOpen = false;
+    if (!compareRunning && compareProject !== listing.project) {
+      compareProject = listing.project;
+      comparePrompt = '';
+      compareSelected = [];
+      compareResults = [];
+    }
+    compareSelected = compareRecipients.map((chat) => chat.id);
+    compareDialog.showModal();
+  }
+
+  async function sendCompare(retry = false) {
+    if (!listing || busy || compareRunning) return;
+    const root = listing.project;
+    const revision = projectRevision;
+    const prompt = retry ? lastComparePrompt : comparePrompt;
+    const recipients = retry ? compareChats.filter((chat) =>
+      compareResults.some((result) => result.id === chat.id && !result.dispatched)) : compareRecipients;
+    if (!recipients.length || !prompt.trim()) return;
+    lastComparePrompt = prompt;
+    compareRunning = true;
+    const attempts = recipients.map((chat) => {
+      const readiness = chat.ending ? 'Busy' : chat.view?.compareAvailability() ?? 'Disconnected';
+      return { id: chat.id, name: chatDisplayName(chat), dispatched: false, status: readiness === 'Ready' ? 'Queued' : 'Skipped · ' + readiness };
+    });
+    compareResults = retry ? compareResults.map((result) => attempts.find((entry) => entry.id === result.id) ?? result) : attempts;
+    const attemptedIds = new Set(attempts.map((entry) => entry.id));
+    const eligible = compareResults.filter((result) => attemptedIds.has(result.id) && result.status === 'Queued');
+    let remaining = eligible.length;
+    let committed = 0;
+    if (!remaining) compareRunning = false;
+    for (const result of eligible) {
+      let settled = false;
+      const settleDispatch = () => {
+        if (settled) return;
+        settled = true;
+        if (--remaining !== 0) return;
+        compareRunning = false;
+        if (committed && comparePrompt === prompt) comparePrompt = '';
+        if (committed === eligible.length && compareResults.every((entry) => entry.dispatched) &&
+            projectRevision === revision && compareDialog.open) compareDialog.close();
+      };
+      void (async () => {
+        try {
+          const chat = compareChats.find((entry) => entry.id === result.id);
+          if (projectRevision !== revision || listing?.project !== root || busy || !chat?.view || chat.ending) {
+            result.status = 'Skipped · Chat or workspace unavailable';
+            return;
+          }
+          result.status = 'Sending';
+          result.status = await chat.view.sendComparePrompt(prompt, () => {
+            if (result.dispatched) return;
+            result.dispatched = true;
+            committed++;
+            result.status = 'Generating';
+            settleDispatch();
+          });
+        } catch (reason) {
+          result.status = 'Failed · ' + String(reason);
+        } finally {
+          settleDispatch();
+        }
+      })();
+    }
+  }
+
   let chatPickerOpen = $state(false);
   let chatPickerMode = $state<'menu' | 'history'>('menu');
   let chatPickerItems = $derived(chats.filter((chat) =>
@@ -629,6 +716,7 @@
   let chatActionError = $state('');
   let chatPickerButton: HTMLButtonElement;
   let chatPickerTop = $state(0);
+  let chatPickerLeft = $state(0);
 
   $effect(() => {
     if (providers.length && !providers.some((provider) => provider.id === newChatProviderId)) {
@@ -735,7 +823,9 @@
     chatHistory = [];
     chatHistoryError = '';
     chatActionError = '';
-    chatPickerTop = chatPickerButton.getBoundingClientRect().bottom + 4;
+    const bounds = chatPickerButton.getBoundingClientRect();
+    chatPickerTop = bounds.bottom + 4;
+    chatPickerLeft = bounds.left;
     chatPickerOpen = true;
   }
 
@@ -761,9 +851,8 @@
       id,
       name: saved?.[0].name ?? 'New Chat',
       sessionId: saved?.[0].id,
-      hasTranscript: !!saved?.[1].length,
       providerId: saved?.[0].providerId ?? providerId,
-      project: saved?.[0].project,
+      project: saved?.[0].project ?? expectedProject,
       pending: 0,
       saved,
       canEnd: true,
@@ -947,7 +1036,16 @@
       void closeFile(item.path);
       return;
     }
+    if (item.kind === 'chat') {
+      const chat = chats.find((entry) => entry.id === item.chatId);
+      if (chat && isUnusedChat(chat)) chats = chats.filter((entry) => entry.id !== chat.id);
+    }
     removeCanvasItem(key);
+  }
+
+  function isUnusedChat(chat: ChatInstance) {
+    const sessionId = chat.view ? chat.view.workspaceSessionId() : chat.sessionId;
+    return !sessionId && !chat.view?.hasLocalChatState();
   }
 
   function removeCanvasItem(key: string) {
@@ -1045,7 +1143,7 @@
   }
 
   function handleShortcut(event: KeyboardEvent) {
-    if (settingsDialog?.open || newChatDialog?.open) return;
+    if (settingsDialog?.open || newChatDialog?.open || compareDialog?.open) return;
     if (event.key === 'Escape' && chatPickerOpen) {
       event.preventDefault();
       chatPickerOpen = false;
@@ -1209,8 +1307,9 @@
       if (item.kind === 'chat') {
         const chat = chats.find((entry) => entry.id === item.chatId);
         if (!chat || (chat.project && chat.project !== listing.project)) continue;
-        if (chat.sessionId && chat.hasTranscript) {
-          tab = { kind: 'chat', sessionId: chat.sessionId };
+        const sessionId = chat.view ? chat.view.workspaceSessionId() : chat.sessionId;
+        if (sessionId) {
+          tab = { kind: 'chat', sessionId, providerId: chat.providerId };
         } else if (chat.providerId) {
           tab = { kind: 'new-chat', providerId: chat.providerId };
         } else continue;
@@ -1266,9 +1365,11 @@
           openFiles.push({ path: tab.path, initialText: text, savedText: text, text, preview: tab.preview });
           addCanvasItem({ key: `document:${tab.path}`, kind: 'document', path: tab.path }, group);
         } else if (tab.kind === 'chat' && typeof tab.sessionId === 'string') {
-          const saved = await invoke<SavedTranscript>('read_chat_history', { id: tab.sessionId });
-          if (saved[0].project !== listing?.project) throw new Error("This chat belongs to a different project.");
-          await createChat(saved, workspace.project, undefined, group);
+          const saved = await invoke<SavedTranscript | null>('read_chat_history', {
+            id: tab.sessionId, allowMissing: !!tab.providerId,
+          });
+          if (saved && saved[0].project !== listing?.project) throw new Error("This chat belongs to a different project.");
+          await createChat(saved ?? undefined, workspace.project, tab.providerId, group);
         } else if (tab.kind === 'new-chat' && typeof tab.providerId === 'string') {
           await createChat(undefined, workspace.project, tab.providerId, group);
         } else if (tab.kind === 'terminal') {
@@ -1499,7 +1600,7 @@
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Only preserves focus for the buttons.) -->
         <div class="chat-picker" id="chat-picker" role="group" aria-label="Chat options"
           onpointerdown={keepMenuFocus} onmousedown={keepMenuFocus}
-          style={`--chat-picker-top:${chatPickerTop}px;top:${chatPickerTop}px;`}>
+          style={`--chat-picker-top:${chatPickerTop}px;--chat-picker-left:${chatPickerLeft}px;top:${chatPickerTop}px;`}>
           {#if chatPickerMode === 'menu'}
             <button disabled={!listing || busy || loadingAgent} onclick={() => openNewChatDialog()}>New Chat</button>
             {#each chatPickerItems as chat (chat.id)}
@@ -1517,6 +1618,8 @@
             {/each}
             {#if chatActionError}<p role="alert">{chatActionError}</p>{/if}
             <button disabled={!listing || busy || chatHistoryBusy} onclick={showChatHistory}>Chat History…</button>
+            <button disabled={!listing || busy || (!compareRunning && !compareChats.length)}
+              onclick={openCompare}>Compare…</button>
           {:else}
             <div class="chat-picker-heading">
               <button onclick={() => { chatPickerMode = 'menu'; }}>‹ Back</button>
@@ -1627,10 +1730,10 @@
                   </button>
                 {/if}
                 <button class="canvas-tab-close"
-                  aria-label={item.kind === 'document' ? 'Close ' + label : 'Hide ' + label + ' view'}
+                  aria-label={item.kind === 'document' || (chat && isUnusedChat(chat)) ? 'Close ' + label : 'Hide ' + label + ' view'}
                   title={item.kind === 'document' ? 'Close document'
                     : item.kind === 'terminal' ? 'Hide Terminal; its process continues'
-                    : 'Hide chat; its session continues'}
+                    : chat && isUnusedChat(chat) ? 'Close unused chat' : 'Hide chat view'}
                   disabled={item.kind === 'document' && closingPaths.has(item.path)}
                   onclick={() => closeCanvasItem(item.key)}>
                   <X size={13} aria-hidden="true" />
@@ -1788,10 +1891,10 @@
                       onState={(state) => {
                         chat.name = state.name;
                         chat.pending = state.pending;
-                        chat.project = state.project;
+                        chat.project = state.project ?? chat.project;
                         chat.sessionId = state.sessionId;
-                        chat.hasTranscript = state.hasTranscript;
                         chat.canEnd = state.canEnd;
+                        chat.readiness = state.readiness;
                       }} />
                   {/if}
                 </div>
@@ -1824,6 +1927,61 @@
   </DockSplit>
 </main>
 
+<dialog class="compare-dialog" bind:this={compareDialog} aria-labelledby="compare-title">
+  <div class="dialog-titlebar">
+    <h2 id="compare-title">Compare</h2>
+    <button class="dialog-close" type="button" aria-label="Close Compare"
+      title="Close Compare" onclick={() => compareDialog.close()}>
+      <X size={16} aria-hidden="true" />
+    </button>
+  </div>
+  <form onsubmit={(event) => { event.preventDefault(); void sendCompare(); }}>
+    <div class="dialog-content compare-content">
+      <p>Selected agents use their existing permissions and may modify this project.</p>
+      {#if compareProject === listing?.project}
+        <label>Prompt
+          <textarea rows="4" bind:value={comparePrompt} disabled={compareRunning} onkeydown={handleCompareEnter}></textarea>
+        </label>
+        <fieldset disabled={compareRunning}>
+          <legend>Open chats · {compareRecipients.length} selected</legend>
+          {#if compareChats.length > 0 && compareChats.length <= 3}
+            <label><input type="checkbox" checked={compareRecipients.length === compareChats.length}
+              onchange={(event) => { compareSelected = event.currentTarget.checked ? compareChats.map((chat) => chat.id) : []; }} />
+              Select all
+            </label>
+          {/if}
+          {#each compareChats as chat (chat.id)}
+            <label><input type="checkbox" value={chat.id} bind:group={compareSelected} />
+              {chatDisplayName(chat)} · {providers.find((provider) => provider.id === chat.providerId)?.name ?? 'Provider unavailable'}
+              · {chat.ending ? 'Busy' : chat.readiness ?? 'Disconnected'}
+            </label>
+          {/each}
+        </fieldset>
+      {/if}
+      {#if compareResults.length}
+        <p>You can close Compare while agents respond and reopen it to see these results.</p>
+        {#if compareResults.some((result) => !result.dispatched)}
+          <details><summary>Original prompt for retry</summary><pre class="compare-original">{lastComparePrompt}</pre></details>
+        {/if}
+        <p>Sent to {compareResults.filter((result) => result.dispatched).length} of {compareResults.length} chats.</p>
+        <ul aria-live="polite">
+          {#each compareResults as result (result.id)}
+            <li><strong>{result.name}</strong> · {result.status === 'Generating' && chats.some((chat) => chat.id === result.id && chat.pending) ? 'Awaiting approval' : result.status}</li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
+    <div class="dialog-footer compare-actions">
+      <button class="dialog-primary" type="submit" disabled={!canSendCompare}>{compareResults.length ? 'Start New Comparison' : 'Send to Selected Chats'}</button>
+      {#if compareProject === listing?.project && compareResults.some((result) =>
+        !result.dispatched && compareChats.some((chat) => chat.id === result.id))}
+        <button type="button" disabled={compareRunning} onclick={() => sendCompare(true)} title="Resend the original comparison prompt to chats that did not receive it">Retry Original Prompt to Unsent Chats</button>
+      {/if}
+      <button type="button" onclick={() => compareDialog.close()}>Close</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog bind:this={newChatDialog} class="new-chat-dialog" aria-labelledby="new-chat-title"
   oncancel={(event) => { if (newChatBusy) event.preventDefault(); }} onclose={newChatDialogClosed}>
   <form class="new-chat-form" onsubmit={startChatFromDialog}>
@@ -1855,14 +2013,14 @@
 
 <dialog bind:this={settingsDialog} class="settings-dialog" aria-labelledby="settings-title"
   oncancel={cancelSettingsClose} onclose={settingsClosed}>
-  <div class="settings-titlebar">
+  <div class="dialog-titlebar">
     <h2 id="settings-title">Settings</h2>
-    <button class="settings-close" type="button" aria-label="Close Settings"
+    <button class="dialog-close" type="button" aria-label="Close Settings"
       title="Close Settings" disabled={settingsSaving || extensionTesting} onclick={closeSettings}>
       <X size={16} aria-hidden="true" />
     </button>
   </div>
-  <div class="settings-content">
+  <div class="dialog-content">
     <div class="setting-row">
       <label for="appearance">Appearance</label>
       <select id="appearance" value={appearance} onchange={(event) =>
@@ -1877,8 +2035,8 @@
       onSave={saveSettings} onSavingChange={(saving) => { settingsSaving = saving; }} />
     <ExtensionSettings bind:testing={extensionTesting} open={settingsOpen} project={listing?.project ?? null} />
   </div>
-  <div class="settings-footer">
-    <button class="settings-save" type="submit" form="provider-settings" disabled={settingsSaving || extensionTesting}>
+  <div class="dialog-footer">
+    <button class="dialog-primary" type="submit" form="provider-settings" disabled={settingsSaving || extensionTesting}>
       {settingsSaving ? 'Saving…' : 'Save'}
     </button>
     <button class="settings-cancel" type="button" disabled={settingsSaving || extensionTesting} onclick={closeSettings}>
@@ -1888,6 +2046,16 @@
 </dialog>
 
 <style>
+  .compare-dialog { height: min(32rem, 85vh); }
+  .compare-dialog form { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+  .compare-content { display: flex; flex-direction: column; gap: .75rem; }
+  .compare-content p { margin: 0; }
+  .compare-content fieldset { display: grid; gap: .5rem; min-width: 0; padding: .75rem; }
+  .compare-dialog textarea { display: block; width: 100%; box-sizing: border-box; margin-top: .35rem; padding: .5rem; font: inherit; }
+  .compare-original { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .compare-dialog li { overflow-wrap: anywhere; }
+  .compare-actions { flex-wrap: wrap; }
+
   header {
     border-bottom: 1px solid var(--border);
     background: var(--surface-chrome);
@@ -1914,17 +2082,17 @@
   .new-chat-form h2 { margin: 0; }
   .new-chat-form select { box-sizing: border-box; width: 100%; }
   .new-chat-actions { display: flex; justify-content: flex-end; gap: .5rem; }
-  .settings-titlebar, .settings-footer {
+  .dialog-titlebar, .dialog-footer {
     display: flex;
     flex: none;
     align-items: center;
     padding: .5rem .75rem;
     background: var(--surface-chrome);
   }
-  .settings-titlebar { justify-content: space-between; border-bottom: 1px solid var(--border); }
-  .settings-footer { justify-content: flex-end; gap: .5rem; border-top: 1px solid var(--border); }
-  .settings-content { flex: 1; min-height: 0; overflow-y: auto; padding: .75rem; }
-  .settings-close {
+  .dialog-titlebar { justify-content: space-between; border-bottom: 1px solid var(--border); }
+  .dialog-footer { justify-content: flex-end; gap: .5rem; border-top: 1px solid var(--border); }
+  .dialog-content { flex: 1; min-height: 0; overflow-y: auto; padding: .75rem; }
+  .dialog-close {
     display: grid;
     place-items: center;
     flex: none;
@@ -1936,7 +2104,7 @@
     border-radius: var(--control-radius);
     background: transparent;
   }
-  .settings-close:hover:not(:disabled) { background: var(--hover); }
+  .dialog-close:hover:not(:disabled) { background: var(--hover); }
   .setting-row {
     display: flex;
     align-items: center;
@@ -1945,13 +2113,13 @@
     padding-bottom: .75rem;
   }
   .setting-row select { padding: .25rem .4rem; }
-  .settings-footer button {
+  .dialog-footer button {
     background: var(--button-surface);
     padding: .3rem .7rem;
     border: 1px solid var(--border);
     border-radius: var(--control-radius);
   }
-  .settings-footer .settings-save { background: var(--accent); color: var(--surface-editor); }
+  .dialog-footer .dialog-primary { background: var(--accent); color: var(--surface-editor); }
   details { position: relative; }
   summary { list-style: none; cursor: pointer; padding: .2rem .55rem; }
   summary::-webkit-details-marker { display: none; }
@@ -2033,13 +2201,16 @@
   .agent-toggle.active { background: var(--selection); }
   .chat-launcher { position: relative; }
   .chat-picker {
+    --chat-picker-x: clamp(8px, var(--chat-picker-left), max(8px, calc(100vw - 14rem - 8px)));
     position: fixed;
     z-index: 30;
-    right: 8px;
+    left: var(--chat-picker-x);
     display: grid;
+    box-sizing: border-box;
     gap: 2px;
-    min-width: 14rem;
-    max-width: min(22rem, calc(100vw - 1rem));
+    width: max-content;
+    min-width: min(14rem, calc(100vw - 1rem));
+    max-width: min(22rem, calc(100vw - var(--chat-picker-x) - 8px));
     max-height: calc(100vh - var(--chat-picker-top) - 8px);
     max-height: max(0px, calc(100dvh - var(--chat-picker-top) - 8px));
     overflow-y: auto;

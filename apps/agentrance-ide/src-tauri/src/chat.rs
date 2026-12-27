@@ -69,9 +69,20 @@ impl Chat {
 }
 
 #[tauri::command]
-pub async fn confirm_chat_close(app: AppHandle, exiting: Option<bool>) -> Result<bool, String> {
+pub async fn confirm_chat_close(
+    app: AppHandle,
+    exiting: Option<bool>,
+    reconnecting: Option<bool>,
+) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let (message, title, accept, cancel) = if exiting.unwrap_or(false) {
+        let (message, title, accept, cancel) = if reconnecting.unwrap_or(false) {
+            (
+                "This ends the previous agent response and cancels pending approvals. Saved conversation history is preserved.",
+                "Stop previous response and reconnect?",
+                "Stop and Reconnect",
+                "Keep Waiting",
+            )
+        } else if exiting.unwrap_or(false) {
             (
                 "Closing Agentrance IDE will discard unsent chat drafts and end active responses. Messages already saved remain in History.",
                 "Close Agentrance IDE?",
@@ -235,6 +246,13 @@ pub async fn open_chat(
         } else {
             client.restore_preferences(&preferences).await
         };
+        if !client.is_connected()
+            || !chat
+                .client(&id)
+                .is_ok_and(|current| Arc::ptr_eq(&current, client))
+        {
+            return Err("The provider connection closed while opening this chat.".into());
+        }
         recording.store(true, Ordering::Release);
         client.enable_live_selections();
         Ok(json!({"state": client.agent_snapshot()?, "warnings": warnings}))
@@ -278,6 +296,26 @@ async fn connect_chat(
                     .get()
                     .is_some_and(|client| !client.is_connected()) =>
             {
+                entry.insert(attempt.clone());
+            }
+            Entry::Occupied(mut entry) if remote.is_some() => {
+                // A reloaded webview can restore History while the old event
+                // channel's provider is still alive. Continue needs a new channel.
+                let previous = entry
+                    .get()
+                    .get()
+                    .cloned()
+                    .ok_or("This chat is already connecting.")?;
+                let _idle = previous.turn.try_lock()
+                    .map_err(|_| "This chat still has an active response. Wait for it to finish, then try Continue again.")?;
+                let initialized = previous
+                    .remote
+                    .try_lock()
+                    .is_ok_and(|remote| !remote.is_empty());
+                if !initialized {
+                    return Err("This chat is already connecting.".into());
+                }
+                previous.shutdown();
                 entry.insert(attempt.clone());
             }
             Entry::Occupied(_) => return Err("This chat is already open.".into()),
@@ -364,7 +402,7 @@ pub async fn prompt_chat(
     text: String,
     timeout_minutes: u32,
     saved: Channel<i64>,
-) -> Result<Option<i64>, Value> {
+) -> Result<Value, Value> {
     send_prompt(
         &chat,
         &id,
@@ -383,7 +421,7 @@ async fn send_prompt(
     timeout_minutes: u32,
     history: Option<&ChatHistory>,
     saved: Option<Channel<i64>>,
-) -> Result<Option<i64>, Value> {
+) -> Result<Value, Value> {
     let mut dispatched = false;
     let event = AtomicI64::new(0);
     let result = dispatch_prompt(
@@ -421,7 +459,10 @@ async fn send_prompt(
             json!({"message": message, "dispatched": dispatched, "eventId": if dispatched { event } else { None }}),
         );
     }
-    Ok(event)
+    Ok(json!({
+        "eventId": event,
+        "stopReason": result.ok().and_then(|reply| reply["stopReason"].as_str().map(str::to_owned)),
+    }))
 }
 
 async fn dispatch_prompt(
@@ -431,7 +472,7 @@ async fn dispatch_prompt(
     timeout_minutes: u32,
     before_write: impl FnOnce() -> Result<(), String>,
     on_written: impl FnOnce(),
-) -> Result<(), String> {
+) -> Result<Value, String> {
     let client = chat.client(id)?;
     let remote = client.remote.lock().await.clone();
     if remote.is_empty() {
@@ -448,7 +489,6 @@ async fn dispatch_prompt(
         )
         .await?
         .result
-        .map(|_| ())
 }
 
 #[tauri::command]
@@ -628,7 +668,7 @@ for line in sys.stdin:
             };
             let (sent, ()) =
                 tokio::join!(send_prompt(&chat, "chat", "hello", 1, None, None), answer);
-            sent.unwrap();
+            assert_eq!(sent.unwrap()["stopReason"], "end_turn");
             let cancel = async {
                 let (kind, data) = events.recv().await.unwrap();
                 assert_eq!(kind, "permission");
@@ -645,7 +685,7 @@ for line in sys.stdin:
             };
             let (sent, ()) =
                 tokio::join!(send_prompt(&chat, "chat", "stop", 1, None, None), cancel);
-            sent.unwrap();
+            assert_eq!(sent.unwrap()["stopReason"], "cancelled");
             let failed = send_prompt(&chat, "chat", "reject", 1, None, None)
                 .await
                 .unwrap_err();
@@ -657,8 +697,25 @@ for line in sys.stdin:
         })
         .await
         .expect("Fake provider did not finish");
-        chat.close(Some("chat"));
-        assert!(chat.client("chat").is_err());
+        let previous = chat.client("chat").unwrap();
+        assert!(previous.is_connected());
+        {
+            let _active_turn = previous.turn.lock().await;
+            let blocked = connect_chat(
+                &chat,
+                "chat".into(),
+                &raw,
+                "mock",
+                &cwd,
+                Some("example"),
+                Arc::new(|_, _| {}),
+            )
+            .await
+            .err()
+            .unwrap();
+            assert!(blocked.contains("active response"));
+            assert!(previous.is_connected());
+        }
         let (replay, mut replay_events) = tokio::sync::mpsc::unbounded_channel();
         connect_chat(
             &chat,
@@ -675,9 +732,24 @@ for line in sys.stdin:
         )
         .await
         .unwrap();
+        assert!(!previous.is_connected());
         assert_eq!(*chat.client("chat").unwrap().remote.lock().await, "example");
         assert!(replay_events.try_recv().is_err());
         chat.close(Some("chat"));
+        let fresh_host = Chat::default();
+        connect_chat(
+            &fresh_host,
+            "chat".into(),
+            &raw,
+            "mock",
+            &cwd,
+            Some("example"),
+            Arc::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+        assert!(fresh_host.client("chat").unwrap().is_connected());
+        fresh_host.close(None);
         let review = chat.client("review").unwrap();
         assert!(review.is_connected());
         let failed = send_prompt(&chat, "review", "reject", 1, None, None)

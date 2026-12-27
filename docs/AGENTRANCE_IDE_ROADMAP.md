@@ -114,7 +114,9 @@ before native Windows verification is available.
    open in the workspace. Show the provider and readiness of each recipient
    before sending. Mark busy or disconnected chats as skipped and let the user
    retry explicitly when ready. Report outcomes per chat and leave replies in
-   their original transcripts. Show the recipient count and cap concurrent sends.
+   their original transcripts. Show the recipient count and close the dialog
+   once the selected prompts are dispatched. Evaluate a configurable
+   concurrency limit before adding a queue.
 2. **Request Review.** Store Coder and Reviewer roles as local workspace chat
    metadata. Capture the originating coder, selected reviewers, and editable
    synopsis at dispatch. Track completion, failure, timeout, and explicit skip

@@ -75,6 +75,11 @@ impl ChatHistory {
     }
 
     pub fn chat(&self, id: &str) -> Result<SavedChat, String> {
+        self.find_chat(id)?
+            .ok_or_else(|| "Saved chat does not exist.".into())
+    }
+
+    fn find_chat(&self, id: &str) -> Result<Option<SavedChat>, String> {
         self.query(|db| {
             db.query_row(
                 "SELECT id, provider_id, name, project, remote FROM chats WHERE id = ?",
@@ -89,6 +94,7 @@ impl ChatHistory {
                     })
                 },
             )
+            .optional()
         })
     }
 
@@ -242,8 +248,13 @@ pub fn list_chat_history(
 pub fn read_chat_history(
     history: State<'_, ChatHistory>,
     id: String,
-) -> Result<(SavedChat, Vec<Turn>), String> {
-    Ok((history.chat(&id)?, history.turns(&id)?))
+    allow_missing: Option<bool>,
+) -> Result<Option<(SavedChat, Vec<Turn>)>, String> {
+    match history.find_chat(&id)? {
+        Some(chat) => Ok(Some((chat, history.turns(&id)?))),
+        None if allow_missing.unwrap_or(false) => Ok(None),
+        None => Err("Saved chat does not exist.".into()),
+    }
 }
 
 #[cfg(test)]
