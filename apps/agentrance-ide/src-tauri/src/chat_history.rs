@@ -18,7 +18,10 @@ pub struct SavedChat {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Turn {
+    event_id: i64,
+    bookmarked: bool,
     role: String,
     text: String,
 }
@@ -39,7 +42,10 @@ impl ChatHistory {
                  number INTEGER PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id),
                  role TEXT NOT NULL, text TEXT NOT NULL
              );
-             CREATE INDEX IF NOT EXISTS chat_events_by_chat ON chat_events(chat_id, number);",
+             CREATE INDEX IF NOT EXISTS chat_events_by_chat ON chat_events(chat_id, number);
+             CREATE TABLE IF NOT EXISTS chat_bookmarks (
+                 event_id INTEGER PRIMARY KEY REFERENCES chat_events(number) ON DELETE CASCADE
+             );",
         )?;
         Ok(Self(Mutex::new(db)))
     }
@@ -152,7 +158,7 @@ impl ChatHistory {
     fn turns(&self, id: &str) -> Result<Vec<Turn>, String> {
         self.query(|db| {
             let mut statement =
-                db.prepare("SELECT role, text FROM chat_events WHERE chat_id = ? ORDER BY number")?;
+                db.prepare("SELECT role, text, number, EXISTS (SELECT 1 FROM chat_bookmarks WHERE event_id = number) FROM chat_events WHERE chat_id = ? ORDER BY number")?;
             let mut rows = statement.query([id])?;
             let mut turns: Vec<Turn> = Vec::new();
             while let Some(row) = rows.next()? {
@@ -162,10 +168,39 @@ impl ChatHistory {
                     Some(last) if role == "assistant" && last.role == role => {
                         last.text.push_str(&text)
                     }
-                    _ => turns.push(Turn { role, text }),
+                    _ => turns.push(Turn { role, text, event_id: row.get(2)?, bookmarked: row.get(3)? }),
                 }
             }
             Ok(turns)
+        })
+    }
+}
+
+#[tauri::command]
+pub fn set_chat_bookmark(
+    history: State<'_, ChatHistory>,
+    id: String,
+    event_id: i64,
+    bookmarked: bool,
+) -> Result<(), String> {
+    history.set_bookmark(&id, event_id, bookmarked)
+}
+
+impl ChatHistory {
+    fn set_bookmark(&self, id: &str, event_id: i64, bookmarked: bool) -> Result<(), String> {
+        self.query(|db| {
+            let valid: bool = db.query_row(
+                "SELECT EXISTS (SELECT 1 FROM chat_events WHERE chat_id = ? AND number = ? AND role = 'user')",
+                params![id, event_id], |row| row.get(0),
+            )?;
+            if !valid { return Err(rusqlite::Error::QueryReturnedNoRows); }
+            let sql = if bookmarked {
+                "INSERT OR IGNORE INTO chat_bookmarks(event_id) VALUES (?)"
+            } else {
+                "DELETE FROM chat_bookmarks WHERE event_id = ?"
+            };
+            db.execute(sql, [event_id])?;
+            Ok(())
         })
     }
 }
@@ -243,7 +278,9 @@ mod tests {
                     },
                 )
                 .unwrap();
-            history.append("local", "user", "Review this").unwrap();
+            let prompt = history.append("local", "user", "Review this").unwrap();
+            assert!(history.set_bookmark("other", prompt, true).is_err());
+            history.set_bookmark("local", prompt, true).unwrap();
             history.append("local", "assistant", "Looks ").unwrap();
             history.append("local", "assistant", "good").unwrap();
             let unsent = history.append("local", "user", "Try again").unwrap();
@@ -268,6 +305,11 @@ mod tests {
         let turns = history.turns("local").unwrap();
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].text, "Review this");
+        assert!(turns[0].bookmarked);
+        history
+            .set_bookmark("local", turns[0].event_id, false)
+            .unwrap();
+        assert!(!history.turns("local").unwrap()[0].bookmarked);
         assert_eq!(turns[1].text, "Looks good");
     }
 }

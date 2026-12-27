@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { Channel, invoke } from '@tauri-apps/api/core';
   import { providerInitials, resolveProviderIcon, type Provider } from '@agentrance/providers';
-  import { Bot, Code, CodeXml, Sparkles, Terminal } from '@lucide/svelte';
+  import { Bookmark, Bot, ChevronDown, ChevronUp, ArrowDownToLine, Code, CodeXml, Sparkles, Terminal } from '@lucide/svelte';
   import MarkdownContent from './MarkdownContent.svelte';
   import PermissionDetails from './PermissionDetails.svelte';
 
@@ -23,7 +23,7 @@
     | { kind: 'selection_error'; data: string }
     | { kind: 'history_error'; data: string }
     | { kind: 'disconnected' };
-  type Turn = { role: 'user' | 'assistant'; text: string };
+  type Turn = { role: 'user' | 'assistant'; text: string; eventId?: number; bookmarked?: boolean };
   type SavedChat = { id: string; name: string; providerId: string; project: string };
   type SavedTranscript = [SavedChat, Turn[]];
 
@@ -92,6 +92,42 @@
   let selectionWarning = $state('');
   let historyError = $state('');
   let transcript: HTMLDivElement;
+  let savingBookmark = $state(false);
+  let navigationAnchor: { element: HTMLElement; top: number; selector: string } | undefined;
+  let hasPrompts = $derived(turns.some((turn) => turn.role === 'user'));
+  let hasBookmarks = $derived(turns.some((turn) => turn.bookmarked));
+
+  function navigateTranscript(selector: string, step: -1 | 1, wrap = false) {
+    const entries = Array.from(transcript.querySelectorAll<HTMLElement>(selector));
+    if (!entries.length) return;
+    const current = transcript.scrollTop;
+    const top = transcript.getBoundingClientRect().top + transcript.clientTop;
+    const offsets = entries.map((entry) => current + entry.getBoundingClientRect().top - top);
+    const anchor = navigationAnchor;
+    const at = anchor?.selector === selector && Math.abs(anchor.top - current) < 2
+      ? entries.indexOf(anchor.element) : -1;
+    let index = at >= 0 ? at + step : step > 0
+      ? offsets.findIndex((offset) => offset > current + 2)
+      : offsets.reduce((last, offset, index) => offset < current - 2 ? index : last, -1);
+    if (wrap && (index < 0 || index >= entries.length)) index = step > 0 ? 0 : entries.length - 1;
+    if (index < 0 || index >= entries.length) return;
+    transcript.scrollTop = offsets[index];
+    navigationAnchor = { element: entries[index], top: transcript.scrollTop, selector };
+  }
+
+  async function toggleBookmark(turn: Turn) {
+    if (!session || turn.eventId == null || savingBookmark) return;
+    savingBookmark = true;
+    try {
+      const bookmarked = !turn.bookmarked;
+      await invoke('set_chat_bookmark', { id: session.id, eventId: turn.eventId, bookmarked });
+      turn.bookmarked = bookmarked;
+    } catch (reason) {
+      error = String(reason);
+    } finally {
+      savingBookmark = false;
+    }
+  }
 
   // The saved transcript is supplied once when this tab opens.
   function loadInitialTranscript(initial: SavedTranscript | undefined) {
@@ -110,7 +146,7 @@
 
   $effect.pre(() => {
     turns.at(-1)?.text;
-    if (visible && transcript && transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 48) {
+    if (visible && transcript && (!navigationAnchor || Math.abs(navigationAnchor.top - transcript.scrollTop) >= 2) && transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 48) {
       requestAnimationFrame(() => { if (transcript) transcript.scrollTop = transcript.scrollHeight; });
     }
   });
@@ -214,14 +250,24 @@
     sending = true;
     error = '';
     draft = '';
+    navigationAnchor = undefined;
     turns.push({ role: 'user', text });
+    void tick().then(() => {
+      if (session?.id === id && transcript) transcript.scrollTop = transcript.scrollHeight;
+    });
+    const savedPrompt = new Channel<number>();
+    savedPrompt.onmessage = (eventId) => {
+      if (session?.id === id && turns[pendingIndex]?.role === 'user') turns[pendingIndex].eventId = eventId;
+    };
     try {
-      await invoke('prompt_chat', { id, text, timeoutMinutes: timeout });
+      const eventId = await invoke<number | null>('prompt_chat', { id, text, timeoutMinutes: timeout, saved: savedPrompt });
+      if (session?.id === id && eventId != null) turns[pendingIndex].eventId = eventId;
     } catch (reason) {
       if (session?.id === id) {
         if (reason && typeof reason === 'object' && 'message' in reason &&
             typeof reason.message === 'string') {
           error = reason.message;
+          if ('eventId' in reason && typeof reason.eventId === 'number') turns[pendingIndex].eventId = reason.eventId;
           if ('dispatched' in reason && reason.dispatched === false) {
             turns.splice(pendingIndex, 1);
             draft = draft ? text + '\n\n' + draft : text;
@@ -337,11 +383,34 @@
   {#if selectionWarning}<p class="error" role="alert">{selectionWarning}</p>{/if}
   {#if historyError}<p class="error" role="alert">{historyError}</p>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if turns.length}
+    <div class="transcript-nav" role="group" aria-label="Transcript navigation">
+      <button class="icon-action" title="Previous prompt" aria-label="Previous prompt" disabled={!hasPrompts}
+        onclick={() => navigateTranscript('[data-prompt]', -1)}><ChevronUp size={16} /></button>
+      <button class="icon-action" title="Next prompt" aria-label="Next prompt" disabled={!hasPrompts}
+        onclick={() => navigateTranscript('[data-prompt]', 1)}><ChevronDown size={16} /></button>
+      <button class="icon-action" title="Jump to latest" aria-label="Jump to latest"
+        onclick={() => { navigationAnchor = undefined; transcript.scrollTop = transcript.scrollHeight; }}><ArrowDownToLine size={16} /></button>
+      <button class="icon-action" title="Previous bookmark" aria-label="Previous bookmark" disabled={!hasBookmarks}
+        onclick={() => navigateTranscript('[data-bookmarked]', -1, true)}><Bookmark size={14} /><ChevronUp size={12} /></button>
+      <button class="icon-action" title="Next bookmark" aria-label="Next bookmark" disabled={!hasBookmarks}
+        onclick={() => navigateTranscript('[data-bookmarked]', 1, true)}><Bookmark size={14} /><ChevronDown size={12} /></button>
+    </div>
+  {/if}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (The scrollable transcript needs keyboard focus.) -->
   <div class="transcript" role="region" aria-label="Conversation transcript" tabindex="0" bind:this={transcript}>
     {#each turns as turn}
-      <article>
+      <article data-prompt={turn.role === 'user' ? '' : undefined} data-bookmarked={turn.bookmarked ? '' : undefined}>
+        <div class="message-heading">
         <strong>{turn.role === 'user' ? 'You' : session?.name ?? 'Agent'}</strong>
+        {#if turn.role === 'user' && turn.eventId != null}
+          <button class="icon-action" aria-pressed={!!turn.bookmarked} disabled={savingBookmark}
+            title={turn.bookmarked ? 'Remove bookmark' : 'Bookmark prompt'}
+            aria-label={turn.bookmarked ? 'Remove bookmark' : 'Bookmark prompt'} onclick={() => toggleBookmark(turn)}>
+            <Bookmark size={16} fill={turn.bookmarked ? 'currentColor' : 'none'} />
+          </button>
+        {/if}
+        </div>
         {#if turn.role === 'assistant'}
           <MarkdownContent text={turn.text} onLink={openLink} />
         {:else}
@@ -408,6 +477,17 @@
   .session { display: flex; align-items: center; gap: .5rem; overflow-wrap: anywhere; color: var(--text-secondary); }
   .session-info { flex: 1; min-width: 0; }
   .end-chat { flex: none; }
+  .transcript-nav, .message-heading { display: flex; align-items: center; gap: .25rem; }
+  .transcript-nav { padding: .2rem .5rem; border-bottom: 1px solid var(--border); }
+  button.icon-action {
+    display: inline-flex; align-items: center; justify-content: center; flex: none;
+    min-width: 1.65rem; min-height: 1.65rem; padding: .15rem; border: 0;
+    border-radius: var(--control-radius); background: transparent;
+  }
+  button.icon-action:hover:not(:disabled) { background: var(--hover); }
+  button.icon-action:focus-visible { outline: 2px solid var(--accent); }
+  .message-heading .icon-action { margin-inline-end: .35rem; }
+  .message-heading { justify-content: space-between; }
   .transcript { flex: 1 1 0px; min-height: 0; overflow: auto; overscroll-behavior: contain; }
   .transcript:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   form { flex: none; }

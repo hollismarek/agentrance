@@ -979,6 +979,13 @@
     settingsOpen = true;
   }
 
+  function keepMenuFocus(event: MouseEvent) {
+    // WebKit can blur the launcher before a menu button's click is delivered.
+    if (event.button === 0 && event.target instanceof Element && event.target.closest('button')) {
+      event.preventDefault();
+    }
+  }
+
   function persistWorkspaceLayout() {
     try {
       localStorage.setItem(workspaceLayoutKey, JSON.stringify(workspaceLayout));
@@ -1416,7 +1423,8 @@
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) fileMenuOpen = false;
     }}>
       <summary bind:this={fileMenuButton}>File</summary>
-      <div class="menu-items">
+      <!-- svelte-ignore a11y_no_static_element_interactions (Only preserves focus for the buttons.) -->
+      <div class="menu-items" onpointerdown={keepMenuFocus} onmousedown={keepMenuFocus}>
         {#each commands as command (command.id)}
           <button disabled={!command.enabled()} onclick={() => runCommand(command)}>
             {command.label}<kbd>{modifier}+{command.shift ? 'Shift+' : ''}{command.key.toUpperCase()}</kbd>
@@ -1434,7 +1442,8 @@
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) viewMenuOpen = false;
     }}>
       <summary bind:this={viewMenuButton}>View</summary>
-      <div class="menu-items">
+      <!-- svelte-ignore a11y_no_static_element_interactions (Only preserves focus for the buttons.) -->
+      <div class="menu-items" onpointerdown={keepMenuFocus} onmousedown={keepMenuFocus}>
         <button onclick={toggleExplorer}>{explorerVisible ? 'Hide Explorer' : 'Show Explorer'}</button>
         {#each ['left', 'right', 'top', 'bottom'] as edge}
           <button disabled={!listing || busy || showWorkspacePicker || collapsedZones.includes(focusedGroup)} onclick={() => splitCanvasZone(focusedGroup, edge as DockEdge)}>
@@ -1451,7 +1460,8 @@
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) toolsMenuOpen = false;
     }}>
       <summary bind:this={toolsMenuButton}>Tools</summary>
-      <div class="menu-items">
+      <!-- svelte-ignore a11y_no_static_element_interactions (Only preserves focus for the buttons.) -->
+      <div class="menu-items" onpointerdown={keepMenuFocus} onmousedown={keepMenuFocus}>
         <button disabled={busy} onclick={openSettings}>Settings…</button>
       </div>
     </details>
@@ -1486,7 +1496,9 @@
         {#if pendingPermissions}<span class="approval-count" aria-hidden="true">{pendingPermissions}</span>{/if}
       </button>
       {#if chatPickerOpen}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Only preserves focus for the buttons.) -->
         <div class="chat-picker" id="chat-picker" role="group" aria-label="Chat options"
+          onpointerdown={keepMenuFocus} onmousedown={keepMenuFocus}
           style={`--chat-picker-top:${chatPickerTop}px;top:${chatPickerTop}px;`}>
           {#if chatPickerMode === 'menu'}
             <button disabled={!listing || busy || loadingAgent} onclick={() => openNewChatDialog()}>New Chat</button>
@@ -1841,7 +1853,7 @@
   </form>
 </dialog>
 
-<dialog bind:this={settingsDialog} aria-labelledby="settings-title"
+<dialog bind:this={settingsDialog} class="settings-dialog" aria-labelledby="settings-title"
   oncancel={cancelSettingsClose} onclose={settingsClosed}>
   <div class="settings-titlebar">
     <h2 id="settings-title">Settings</h2>
@@ -1896,6 +1908,7 @@
   }
   dialog[open] { display: flex; flex-direction: column; }
   dialog::backdrop { background: rgb(0 0 0 / 45%); }
+  .settings-dialog { height: min(40rem, 85vh); }
   .new-chat-dialog { width: min(28rem, calc(100% - 2rem)); }
   .new-chat-form { display: flex; flex-direction: column; gap: .75rem; padding: 1rem; }
   .new-chat-form h2 { margin: 0; }

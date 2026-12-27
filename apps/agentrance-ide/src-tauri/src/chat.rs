@@ -11,7 +11,7 @@ use std::{
     collections::{hash_map::Entry, HashMap},
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
         Arc, Mutex, OnceLock,
     },
     time::Duration,
@@ -330,7 +330,10 @@ async fn connect_chat(
 }
 
 #[tauri::command]
-pub async fn chat_process_memory(chat: State<'_, Chat>, id: String) -> Result<Option<Value>, String> {
+pub async fn chat_process_memory(
+    chat: State<'_, Chat>,
+    id: String,
+) -> Result<Option<Value>, String> {
     Ok(chat.client(&id)?.process_memory().await)
 }
 
@@ -360,8 +363,17 @@ pub async fn prompt_chat(
     id: String,
     text: String,
     timeout_minutes: u32,
-) -> Result<(), Value> {
-    send_prompt(&chat, &id, &text, timeout_minutes, Some(&history)).await
+    saved: Channel<i64>,
+) -> Result<Option<i64>, Value> {
+    send_prompt(
+        &chat,
+        &id,
+        &text,
+        timeout_minutes,
+        Some(&history),
+        Some(saved),
+    )
+    .await
 }
 
 async fn send_prompt(
@@ -370,9 +382,10 @@ async fn send_prompt(
     text: &str,
     timeout_minutes: u32,
     history: Option<&ChatHistory>,
-) -> Result<(), Value> {
+    saved: Option<Channel<i64>>,
+) -> Result<Option<i64>, Value> {
     let mut dispatched = false;
-    let mut event = None;
+    let event = AtomicI64::new(0);
     let result = dispatch_prompt(
         chat,
         id,
@@ -380,13 +393,20 @@ async fn send_prompt(
         timeout_minutes,
         || {
             if let Some(history) = history {
-                event = Some(history.append(id, "user", text)?);
+                event.store(history.append(id, "user", text)?, Ordering::Relaxed);
             }
             Ok(())
         },
-        || dispatched = true,
+        || {
+            dispatched = true;
+            if let (Some(channel), number @ 1..) = (&saved, event.load(Ordering::Relaxed)) {
+                let _ = channel.send(number);
+            }
+        },
     )
     .await;
+    let number = event.into_inner();
+    let event = (number != 0).then_some(number);
     if let Err(mut message) = result {
         if let Some((history, number)) = history.zip(event).filter(|_| !dispatched) {
             if let Err(error) = history.remove_event(number) {
@@ -397,9 +417,11 @@ async fn send_prompt(
                 let _ = history.discard_empty(id);
             }
         }
-        return Err(json!({"message": message, "dispatched": dispatched}));
+        return Err(
+            json!({"message": message, "dispatched": dispatched, "eventId": if dispatched { event } else { None }}),
+        );
     }
-    Ok(())
+    Ok(event)
 }
 
 async fn dispatch_prompt(
@@ -604,7 +626,8 @@ for line in sys.stdin:
                     ("delta".into(), json!("**Done**"))
                 );
             };
-            let (sent, ()) = tokio::join!(send_prompt(&chat, "chat", "hello", 1, None), answer);
+            let (sent, ()) =
+                tokio::join!(send_prompt(&chat, "chat", "hello", 1, None, None), answer);
             sent.unwrap();
             let cancel = async {
                 let (kind, data) = events.recv().await.unwrap();
@@ -620,9 +643,10 @@ for line in sys.stdin:
                     .await
                     .is_err());
             };
-            let (sent, ()) = tokio::join!(send_prompt(&chat, "chat", "stop", 1, None), cancel);
+            let (sent, ()) =
+                tokio::join!(send_prompt(&chat, "chat", "stop", 1, None, None), cancel);
             sent.unwrap();
-            let failed = send_prompt(&chat, "chat", "reject", 1, None)
+            let failed = send_prompt(&chat, "chat", "reject", 1, None, None)
                 .await
                 .unwrap_err();
             assert_eq!(failed["dispatched"], true);
@@ -656,14 +680,14 @@ for line in sys.stdin:
         chat.close(Some("chat"));
         let review = chat.client("review").unwrap();
         assert!(review.is_connected());
-        let failed = send_prompt(&chat, "review", "reject", 1, None)
+        let failed = send_prompt(&chat, "review", "reject", 1, None, None)
             .await
             .unwrap_err();
         assert_eq!(failed["dispatched"], true);
         chat.close(None);
         assert!(chat.client("review").is_err());
         assert!(!review.is_connected());
-        let failed = send_prompt(&chat, "chat", "try again", 1, None)
+        let failed = send_prompt(&chat, "chat", "try again", 1, None, None)
             .await
             .unwrap_err();
         assert_eq!(failed["dispatched"], false);

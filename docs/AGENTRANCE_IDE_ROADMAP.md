@@ -51,8 +51,8 @@ These entries define regression baselines for later work rather than new scope.
    lower-priority workspace features:
    - Reuse Agentrance attachment handling and provider capability checks for a
      file picker and paste input. Review attached paths and contents before send.
-   - Add quick copy actions for prompts and answers, previous/next turn
-     navigation, and persistent transcript bookmarks.
+   - Add quick copy actions for prompts and answers. Verify the implemented
+     navigation and persistent bookmarks in the native window.
    - Show system notifications for background chats that complete or await
      attention. Activation opens the specific chat; pending approvals take
      precedence. Continue to require an explicit approval decision in the app.
@@ -108,13 +108,39 @@ and cannot be replayed. The Windows terminal gate applies when claiming Windows
 terminal support. Linux-verifiable terminal behavior and chat work may proceed
 before native Windows verification is available.
 
+## Multi-chat workflows
+
+1. **Compare.** Send an editable prompt to explicitly selected chats already
+   open in the workspace. Show the provider and readiness of each recipient
+   before sending. Mark busy or disconnected chats as skipped and let the user
+   retry explicitly when ready. Report outcomes per chat and leave replies in
+   their original transcripts. Show the recipient count and cap concurrent sends.
+2. **Request Review.** Store Coder and Reviewer roles as local workspace chat
+   metadata. Capture the originating coder, selected reviewers, and editable
+   synopsis at dispatch. Track completion, failure, timeout, and explicit skip
+   per reviewer. A pending approval keeps that review pending until resolved
+   or the run reaches a terminal state. Save review status and replies for
+   reopening. Interrupted requests can be retried explicitly.
+3. **Return Feedback.** Assemble an editable packet of attributed reviewer
+   replies and preserve disagreements. Label the packet as reviewer output
+   and let the user inspect it before sending. Send only to the originating
+   coder after an explicit action. If that chat is closed or unavailable,
+   retain the packet until the original chat is reopened and ready.
+4. **Planning.** Try **Send Brief to Coder** from a planning chat before
+   introducing a separate Product Manager role.
+
+**Acceptance gate:** Verify mixed recipient outcomes, a review paused for
+approval, reopening a partially completed review, and a closed originating
+coder. Sends go only to the selected chats, and files or attachments are
+included only when explicitly selected by the user. The workflow never
+auto-approves tool requests or sends feedback automatically. Reviewer prompts
+ask for read-only review, with tool permissions still decided explicitly.
+
 ## Extend the workspace (Future)
 
 - Extend the existing chat history and Continue experience with transcript
-  search, bookmarks, and real-provider verification after restarting the IDE.
-- Bring Agentrance's chat toolbar actions to the IDE with shared command
-  handlers and labeled icons. Include previous and next navigation, transcript
-  search, bookmarks, and a conversation details panel.
+  search, a conversation details panel, and real-provider verification after
+  restarting the IDE.
 - After the chat-parity increment, add Changed Files and Git diff review:
   staged, unstaged and baseline-relative diffs, individual file navigation,
   refresh behavior, and links from diff locations into the editor.

@@ -56,6 +56,7 @@ fn main() {
             chat_history::list_chat_history,
             chat_history::read_chat_history,
             chat::prompt_chat,
+            chat_history::set_chat_bookmark,
             chat::set_chat_selection,
             chat::chat_process_memory,
             chat::cancel_chat,
