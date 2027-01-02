@@ -64,7 +64,8 @@ cause IDE processes or storage to inherit or overwrite standalone state.
 
 ## Current state
 
-- The startup canvas lists saved workspaces and offers **Open Project…**.
+- The startup canvas lists **Recent Projects** and offers **Open Project…**
+  and **New Project Folder…**.
   Each workspace is keyed by its canonical project path and stored locally
   on that machine. Select the folder through **Open Project…** before reopening
   it as a saved workspace. Workspaces from older builds need this approval
@@ -74,12 +75,12 @@ cause IDE processes or storage to inherit or overwrite standalone state.
   mode. A chat with saved messages reopens its transcript. A blank chat tab
   remembers its provider. Terminal and chat tabs reopen without starting a
   shell or connecting to a provider. Unsaved edits and unsent drafts stay in
-  the running IDE. Use **File → Workspaces…** to return
+  the running IDE. Use **File → Recent Projects…** to return
   to the picker during a session. **Back to Project** or Escape returns to the
-  current workspace. **Forget** removes an inactive workspace from the list
+  current project. **Forget** removes an inactive project from the list
   and revokes its saved-folder approval. Tabs that fail to load are retained
   for the next workspace restore. Use **Remove** in the restore notice to
-  stop retrying a tab. Switching workspaces asks before closing
+  stop retrying a tab. Switching projects asks before closing
   live sessions or discarding drafts. Each workspace also remembers the nested
   canvas zones, collapsed zones, their selected tabs, split directions, and divider positions.
 - `apps/agentrance-ide` contains a Svelte/TypeScript frontend and a Tauri 2/Rust
@@ -134,6 +135,51 @@ cause IDE processes or storage to inherit or overwrite standalone state.
   all live connections. Sent messages and streamed replies
   are saved in the IDE’s own database. Unsent drafts and pending approvals are kept only in the
   open tabs.
+- In a connected chat, use **Attach files** or paste images or files from a
+  clipboard that supplies file data. Review the draft attachment list and
+  remove unwanted files before sending. The composer accepts up to eight
+  files, 5 MiB each and 15 MiB total. UTF-8 documents are sent as text.
+  Images and binary documents require the corresponding provider capability.
+  History retains attachment names alongside the prompt.
+- Use the trash icon on a file row in Explorer to move that file to the
+  system Trash or Recycle Bin. The IDE asks for confirmation and warns about
+  unsaved edits before closing an open tab for the file.
+- JPEG, BMP, PNG, TIFF, ICO, GIF, WebP, and PDF open in read-only viewers.
+  PDF previews support page navigation. Raster previews show one frame or
+  page. SVG opens as editable source with an image preview toggle in the
+  document tab. The preview uses the current buffer, including unsaved edits.
+  Unrecognized or undecodable binary data opens as read-only raw text with
+  replacement characters for invalid UTF-8. Ordinary UTF-8 files remain editable.
+- In a chat, use the search button beside transcript navigation or press
+  **Ctrl+F** (**Command+F** on macOS). **Enter** and **Shift+Enter** step
+  through matches, and **Escape** closes the find bar.
+- The toolbar search button opens a dismissible **Search** tab beside Explorer
+  at the bottom of the project sidebar. Use the arrow keys to switch tabs.
+  Project search matches literal text without case sensitivity, including
+  unsaved edits in open files. Select a result to open the file at the match.
+  The optional chat and terminal scopes search open chat transcripts and the
+  open terminal’s current scrollback. Disk search skips binary files, symbolic
+  links, and common dependency and build directories. Scan and result limits
+  are reported as partial results.
+- **Navigate Back** and **Navigate Forward** in the toolbar revisit files,
+  chats, Terminal, and search results in the current project. Use **Ctrl+Minus**
+  and **Ctrl+Shift+Minus** (**Command** on macOS). Clicks that move the
+  cursor and Page Up or Page Down create locations within a file. Returning
+  to a file or chat keeps its scroll position. Navigation can reopen a file or reveal a hidden chat or
+  terminal. It does not start new chat or terminal processes.
+- The app icon shows a count of pending approvals where the desktop supports
+  taskbar or dock badges.
+- When the IDE window is unfocused, it sends desktop notifications for
+  completed responses and permission requests. Where the desktop supports
+  notification actions, opening the notification brings the IDE forward and
+  reveals the originating chat if it is still open in the current project.
+  Pending approvals still require an explicit decision in the chat.
+- In a Coder chat, **Request Review…** sends an editable change synopsis
+  and each selected Reviewer’s role brief to open Reviewer chats. Reopen
+  **Request Review…** to check progress or edit the attributed feedback packet.
+  **Send Feedback to Coder** returns it to the original chat when connected and
+  idle. The IDE keeps the latest review per coder and flags interrupted work
+  when it restarts. Review requests use each chat’s existing permissions.
 - `apps/agentrance` contains the independently installable React application.
   It retains its installed identity and existing history, provider settings,
   and workspace data. Use the installed Stable app for coding and review

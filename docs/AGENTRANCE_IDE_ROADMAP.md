@@ -118,8 +118,9 @@ before native Windows verification is available.
    once the selected prompts are dispatched. Evaluate a configurable
    concurrency limit before adding a queue.
 2. **Request Review.** Store Coder and Reviewer roles as local workspace chat
-   metadata. Capture the originating coder, selected reviewers, and editable
-   synopsis at dispatch. Track completion, failure, timeout, and explicit skip
+   metadata. Include each reviewer’s saved role brief with the editable
+   synopsis. Capture the originating coder and selected reviewers at dispatch.
+   Track completion, failure, timeout, and explicit skip
    per reviewer. A pending approval keeps that review pending until resolved
    or the run reaches a terminal state. Save review status and replies for
    reopening. Interrupted requests can be retried explicitly.
@@ -138,10 +139,17 @@ included only when explicitly selected by the user. The workflow never
 auto-approves tool requests or sends feedback automatically. Reviewer prompts
 ask for read-only review, with tool permissions still decided explicitly.
 
+## Project navigation
+
+- Project-wide text search opens file matches in the editor. Open chat
+  transcripts and terminal scrollback can be included as optional scopes.
+- Back and Forward revisit files, chats, Terminal, and search locations in
+  the current project.
+
 ## Extend the workspace (Future)
 
-- Extend the existing chat history and Continue experience with transcript
-  search, a conversation details panel, and real-provider verification after
+- Extend the existing chat history and Continue experience with search across
+  saved chats, a conversation details panel, and real-provider verification after
   restarting the IDE.
 - After the chat-parity increment, add Changed Files and Git diff review:
   staged, unstaged and baseline-relative diffs, individual file navigation,
