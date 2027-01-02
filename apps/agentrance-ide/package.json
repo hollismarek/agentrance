@@ -9,6 +9,7 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@agentrance/attachments": "0.1.0",
     "@agentrance/providers": "0.1.0",
     "@lucide/svelte": "^1.94.0",
     "@tauri-apps/api": "^2",
@@ -16,7 +17,8 @@
     "@xterm/xterm": "^6.0.0",
     "micromark": "^4.0.2",
     "micromark-extension-gfm": "^3.0.0",
-    "monaco-editor": "^0.58.0"
+    "monaco-editor": "^0.58.0",
+    "pdfjs-dist": "^6.5.438"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^6",

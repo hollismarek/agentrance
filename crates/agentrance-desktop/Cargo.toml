@@ -1,0 +1,14 @@
+[package]
+name = "agentrance-desktop"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tauri = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+webkit2gtk = "2"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tauri-plugin-notification = "2"

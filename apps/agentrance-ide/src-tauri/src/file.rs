@@ -1,4 +1,4 @@
-use crate::project::OpenProject;
+use crate::{file_preview::{open_bytes, OpenedFile}, project::OpenProject};
 use agentrance_project::project_path;
 use std::{
     fs,
@@ -60,10 +60,134 @@ fn write_text(root: &str, relative: &str, original: &str, text: &str) -> Result<
     Ok(())
 }
 
+pub(crate) fn create_entry(root: &str, relative: &str, directory: bool) -> Result<(), String> {
+    let path = Path::new(relative);
+    if relative.contains(['\\', ':'])
+        || relative
+            .split('/')
+            .any(|part| part.is_empty() || matches!(part, "." | ".."))
+        || !path
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err("Enter a project-relative path using forward slashes.".into());
+    }
+    let name = path.file_name().ok_or("Enter a name.")?;
+    #[cfg(windows)]
+    {
+        let name = name.to_string_lossy();
+        let stem = name
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .trim_end()
+            .to_ascii_uppercase();
+        if name.ends_with([' ', '.'])
+            || matches!(
+                stem.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            )
+            || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+                && matches!(
+                    &stem[3..],
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                ))
+        {
+            return Err("Choose a valid Windows file or folder name.".into());
+        }
+    }
+    let parent = path
+        .parent()
+        .and_then(Path::to_str)
+        .ok_or("Enter a valid parent folder.")?;
+    let (root, folder) = project_path(root, parent)?;
+    if folder != root.join(parent) || !folder.is_dir() {
+        return Err("Choose an existing project folder without symbolic links.".into());
+    }
+    let target = folder.join(name);
+    let result = if directory {
+        fs::create_dir(target)
+    } else {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(target)
+            .map(drop)
+    };
+    result.map_err(|error| format!("Could not create the item: {error}"))
+}
+
 #[tauri::command]
-pub async fn read_file(project: State<'_, OpenProject>, path: String) -> Result<String, String> {
+pub async fn create_project_entry(
+    project: State<'_, OpenProject>,
+    expected_project: String,
+    path: String,
+    directory: bool,
+) -> Result<(), String> {
     let root = project.root()?;
-    tauri::async_runtime::spawn_blocking(move || read_text(&editable_path(&root, &path)?))
+    if root != expected_project {
+        return Err("The selected project changed.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || create_entry(&root, &path, directory))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn trash_project_file(
+    app: AppHandle,
+    project: State<'_, OpenProject>,
+    expected_project: String,
+    path: String,
+    unsaved: bool,
+) -> Result<bool, String> {
+    let root = project.root()?;
+    if root != expected_project {
+        return Err("The selected project changed.".into());
+    }
+    let target = editable_path(&root, &path)?;
+    let before = fs::metadata(&target).map_err(|error| error.to_string())?;
+    let message = if unsaved {
+        format!("Move “{path}” to Trash? Unsaved edits in the open tab will be discarded.")
+    } else {
+        format!("Move “{path}” to Trash?")
+    };
+    let approved = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .message(message)
+            .title("Move file to Trash")
+            .buttons(MessageDialogButtons::OkCancelCustom("Move to Trash".into(), "Cancel".into()))
+            .blocking_show()
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    if !approved {
+        return Ok(false);
+    }
+    if project.root()? != root {
+        return Err("The selected project changed.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let current = editable_path(&root, &path)?;
+        let after = fs::metadata(&current).map_err(|error| error.to_string())?;
+        if current != target || before.len() != after.len() || before.modified().ok() != after.modified().ok() {
+            return Err("The file changed while awaiting confirmation.".into());
+        }
+        trash::delete(current).map_err(|error| format!("Could not move the file to Trash: {error}"))?;
+        Ok(true)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn read_file(project: State<'_, OpenProject>, path: String) -> Result<OpenedFile, String> {
+    let root = project.root()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = editable_path(&root, &path)?;
+        let bytes = fs::read(file).map_err(|error| format!("Could not read the file: {error}"))?;
+        Ok(open_bytes(Path::new(&path), bytes))
+    })
         .await
         .map_err(|error| error.to_string())?
 }
@@ -114,7 +238,47 @@ pub async fn confirm_unsaved_files(app: AppHandle, count: usize) -> Result<&'sta
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn creates_project_entries_without_overwriting_or_escaping() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().to_str().unwrap();
+        create_entry(root, "notes", true).unwrap();
+        create_entry(root, "notes/today.md", false).unwrap();
+        std::fs::write(project.path().join("notes/today.md"), "existing").unwrap();
+        assert!(create_entry(root, "notes/today.md", false).is_err());
+        assert_eq!(
+            std::fs::read_to_string(project.path().join("notes/today.md")).unwrap(),
+            "existing"
+        );
+        assert!(create_entry(root, "../outside.md", false).is_err());
+        assert!(create_entry(root, "missing/nested", true).is_err());
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(outside.path(), project.path().join("link")).unwrap();
+            assert!(create_entry(root, "link/outside.md", false).is_err());
+            assert!(!outside.path().join("outside.md").exists());
+        }
+    }
+
     use super::*;
+
+    #[test]
+    fn trash_target_validation_accepts_regular_files_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = agentrance_project::project_directory(temp.path()).unwrap();
+        fs::write(temp.path().join("sample.pdf"), b"file").unwrap();
+        fs::create_dir(temp.path().join("folder")).unwrap();
+        assert!(editable_path(&root, "sample.pdf").is_ok());
+        assert!(editable_path(&root, "folder").is_err());
+        assert!(editable_path(&root, "../sample.pdf").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("sample.pdf", temp.path().join("link.pdf")).unwrap();
+            assert!(editable_path(&root, "link.pdf").is_err());
+        }
+        assert!(temp.path().join("sample.pdf").is_file());
+    }
 
     #[test]
     fn saves_text_and_preserves_external_edits() {

@@ -55,7 +55,7 @@ fn require_approved_project(directory: &Path, path: &str) -> Result<(), String> 
         || agentrance_project::project_directory(Path::new(path)).as_deref() != Ok(path)
     {
         return Err(
-            "This workspace folder needs to be selected again through Open Project.".into(),
+            "This project folder needs to be selected again through Open Project.".into(),
         );
     }
     Ok(())
@@ -111,6 +111,40 @@ pub async fn select_project(
 }
 
 #[tauri::command]
+pub async fn create_workspace_folder(
+    app: AppHandle,
+    name: String,
+) -> Result<Option<String>, String> {
+    if name.contains('/') {
+        return Err("Enter a folder name rather than a path.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(selection) = app
+            .dialog()
+            .file()
+            .set_title("Choose a parent folder for the new project")
+            .blocking_pick_folder()
+        else {
+            return Ok(None);
+        };
+        let parent = selection.into_path().map_err(|error| error.to_string())?;
+        let root = agentrance_project::project_directory(&parent)?;
+        crate::file::create_entry(&root, &name, true)?;
+        let project = agentrance_project::project_directory(&Path::new(&root).join(name))?;
+        let directory = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| error.to_string())?;
+        update_approval(&directory, project.clone(), true).map_err(|error| {
+            format!("The folder was created at {project}, but approval could not be saved: {error}")
+        })?;
+        Ok(Some(project))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 pub async fn open_project(
     app: AppHandle,
     project: State<'_, OpenProject>,
@@ -146,9 +180,9 @@ pub async fn list_project_folder(
 pub async fn confirm_workspace_switch(app: AppHandle) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
-            .message("Switching workspaces closes this workspace’s live sessions and discards unsent chat drafts. Saved files and chat history remain available.")
-            .title("Switch workspace?")
-            .buttons(MessageDialogButtons::OkCancelCustom("Switch Workspace".into(), "Keep Open".into()))
+            .message("Switching projects closes this project’s live sessions and discards unsent chat drafts. Saved files and chat history remain available.")
+            .title("Switch project?")
+            .buttons(MessageDialogButtons::OkCancelCustom("Switch Project".into(), "Keep Open".into()))
             .blocking_show()
     }).await.map_err(|error| error.to_string())
 }

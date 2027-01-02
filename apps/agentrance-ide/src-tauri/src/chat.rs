@@ -2,6 +2,7 @@ use crate::{
     chat_history::{ChatHistory, SavedChat},
     project::OpenProject,
 };
+use agentrance_acp::attachments::{self, Attachment};
 use agentrance_acp::{
     acp::{Client, EventSink},
     discovery, provider_sessions, settings, AgentPreferences, Provider,
@@ -84,14 +85,14 @@ pub async fn confirm_chat_close(
             )
         } else if exiting.unwrap_or(false) {
             (
-                "Closing Agentrance IDE will discard unsent chat drafts and end active responses. Messages already saved remain in History.",
+                "Closing Agentrance IDE discards unsent chat drafts and ends active responses. Open tab settings are saved with the project. Saved messages remain in History.",
                 "Close Agentrance IDE?",
                 "Close IDE",
                 "Keep Open",
             )
         } else {
             (
-                "Ending this chat closes its connection, discards any unsent draft and pending approvals, and stops its active response. Messages already saved remain in History.",
+                "Ending this chat closes its connection, discards any unsent draft, settings for an unstarted chat, and pending approvals, and stops its active response. Messages already saved remain in History.",
                 "End chat?",
                 "End Chat",
                 "Keep Chat",
@@ -219,6 +220,14 @@ pub async fn open_chat(
                     | "disconnected"
             ) {
                 let _ = events.send(json!({"kind":kind, "data":data}));
+                if kind == "permission" {
+                    agentrance_desktop::notify_in_background(
+                        &emit_app,
+                        "Agentrance IDE",
+                        "A chat is waiting for your approval.",
+                        Some(emit_id.clone()),
+                    );
+                }
             }
         }),
     )
@@ -396,28 +405,44 @@ pub async fn set_chat_selection(
 
 #[tauri::command]
 pub async fn prompt_chat(
+    app: AppHandle,
     history: State<'_, ChatHistory>,
     chat: State<'_, Chat>,
     id: String,
     text: String,
+    attachments: Option<Vec<Attachment>>,
     timeout_minutes: u32,
     saved: Channel<i64>,
 ) -> Result<Value, Value> {
-    send_prompt(
+    let result = send_prompt(
         &chat,
         &id,
         &text,
+        &attachments.unwrap_or_default(),
         timeout_minutes,
         Some(&history),
         Some(saved),
     )
-    .await
+    .await;
+    if result
+        .as_ref()
+        .is_ok_and(|reply| reply["stopReason"] == "end_turn")
+    {
+        agentrance_desktop::notify_in_background(
+            &app,
+            "Agentrance IDE",
+            "A chat response is complete.",
+            Some(id),
+        );
+    }
+    result
 }
 
 async fn send_prompt(
     chat: &Chat,
     id: &str,
     text: &str,
+    files: &[Attachment],
     timeout_minutes: u32,
     history: Option<&ChatHistory>,
     saved: Option<Channel<i64>>,
@@ -428,10 +453,19 @@ async fn send_prompt(
         chat,
         id,
         text,
+        files,
         timeout_minutes,
         || {
             if let Some(history) = history {
-                event.store(history.append(id, "user", text)?, Ordering::Relaxed);
+                let mut transcript = text.to_owned();
+                for file in files {
+                    if !transcript.is_empty() {
+                        transcript.push('\n');
+                    }
+                    transcript.push_str("Attachment: ");
+                    transcript.push_str(&file.name);
+                }
+                event.store(history.append(id, "user", &transcript)?, Ordering::Relaxed);
             }
             Ok(())
         },
@@ -469,6 +503,7 @@ async fn dispatch_prompt(
     chat: &Chat,
     id: &str,
     text: &str,
+    files: &[Attachment],
     timeout_minutes: u32,
     before_write: impl FnOnce() -> Result<(), String>,
     on_written: impl FnOnce(),
@@ -478,11 +513,17 @@ async fn dispatch_prompt(
     if remote.is_empty() {
         return Err("The chat is still connecting.".into());
     }
+    let caps = client
+        .prompt_caps
+        .lock()
+        .map_err(|error| error.to_string())?
+        .clone();
+    let blocks = attachments::prompt(text, files, &caps)?;
     let (_busy, dispatch) = client.begin_prompt(false).await?;
     before_write()?;
     client
         .request_prompt(
-            json!({"sessionId":remote,"prompt":[{"type":"text","text":text}]}),
+            json!({"sessionId":remote,"prompt":blocks}),
             dispatch,
             Duration::from_secs(u64::from(timeout_minutes.clamp(1, 1440)) * 60),
             on_written,
@@ -559,7 +600,7 @@ for line in sys.stdin:
     method=request["method"]
     params=request["params"]
     if method=="initialize":
-        result={"protocolVersion":1,"agentCapabilities":{"loadSession":True}}
+        result={"protocolVersion":1,"agentCapabilities":{"loadSession":True,"promptCapabilities":{"image":True}}}
     elif method=="session/new":
         assert params["cwd"]==sys.argv[1] and os.path.samefile(os.getcwd(),sys.argv[1])
         result={"sessionId":"example"}
@@ -579,6 +620,8 @@ for line in sys.stdin:
             "options":[{"optionId":"once","name":"Allow once","kind":"allow_once"}]}})
         decision=json.loads(sys.stdin.readline())
         if prompt=="hello":
+            assert params["prompt"][1]["text"]=="Attached file: notes.txt\nhello"
+            assert params["prompt"][3]=={"type":"image","mimeType":"image/png","data":"AQID"}
             assert decision["id"]=="approval" and decision["result"]["outcome"]["optionId"]=="once"
             send({"method":"session/update","params":{"sessionId":"example","update":{
                 "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"**Done**"}}}})
@@ -650,6 +693,31 @@ for line in sys.stdin:
             );
             assert!(cancelled.is_err());
             assert!(chat.client("silent").is_err());
+            let pdf = Attachment {
+                name: "report.pdf".into(),
+                mime_type: "application/pdf".into(),
+                data: "JVBERg==".into(),
+            };
+            let rejected = send_prompt(&chat, "chat", "reject", &[pdf], 1, None, None)
+                .await
+                .unwrap_err();
+            assert_eq!(rejected["dispatched"], false);
+            assert!(rejected["message"]
+                .as_str()
+                .unwrap()
+                .contains("binary file attachments"));
+            let files = [
+                Attachment {
+                    name: "notes.txt".into(),
+                    mime_type: "text/plain".into(),
+                    data: "aGVsbG8=".into(),
+                },
+                Attachment {
+                    name: "image.png".into(),
+                    mime_type: "image/png".into(),
+                    data: "AQID".into(),
+                },
+            ];
             let answer = async {
                 let (kind, data) = events.recv().await.unwrap();
                 assert_eq!(kind, "permission");
@@ -666,8 +734,10 @@ for line in sys.stdin:
                     ("delta".into(), json!("**Done**"))
                 );
             };
-            let (sent, ()) =
-                tokio::join!(send_prompt(&chat, "chat", "hello", 1, None, None), answer);
+            let (sent, ()) = tokio::join!(
+                send_prompt(&chat, "chat", "hello", &files, 1, None, None),
+                answer
+            );
             assert_eq!(sent.unwrap()["stopReason"], "end_turn");
             let cancel = async {
                 let (kind, data) = events.recv().await.unwrap();
@@ -683,10 +753,12 @@ for line in sys.stdin:
                     .await
                     .is_err());
             };
-            let (sent, ()) =
-                tokio::join!(send_prompt(&chat, "chat", "stop", 1, None, None), cancel);
+            let (sent, ()) = tokio::join!(
+                send_prompt(&chat, "chat", "stop", &[], 1, None, None),
+                cancel
+            );
             assert_eq!(sent.unwrap()["stopReason"], "cancelled");
-            let failed = send_prompt(&chat, "chat", "reject", 1, None, None)
+            let failed = send_prompt(&chat, "chat", "reject", &[], 1, None, None)
                 .await
                 .unwrap_err();
             assert_eq!(failed["dispatched"], true);
@@ -752,14 +824,14 @@ for line in sys.stdin:
         fresh_host.close(None);
         let review = chat.client("review").unwrap();
         assert!(review.is_connected());
-        let failed = send_prompt(&chat, "review", "reject", 1, None, None)
+        let failed = send_prompt(&chat, "review", "reject", &[], 1, None, None)
             .await
             .unwrap_err();
         assert_eq!(failed["dispatched"], true);
         chat.close(None);
         assert!(chat.client("review").is_err());
         assert!(!review.is_connected());
-        let failed = send_prompt(&chat, "chat", "try again", 1, None, None)
+        let failed = send_prompt(&chat, "chat", "try again", &[], 1, None, None)
             .await
             .unwrap_err();
         assert_eq!(failed["dispatched"], false);

@@ -1,14 +1,29 @@
 import { zones, type CanvasGroup, type DockNode } from './canvasLayout';
 
+export type ChatRole = 'coder' | 'reviewer';
+export type ChatBriefs = Partial<Record<ChatRole, string>>;
+export type ChatRoleSettings = { role?: ChatRole; briefs: ChatBriefs; customName?: string };
+
+export function chatTitle(providerName: string, role?: ChatRole, customName?: string) {
+  const roleLabel = role === 'coder' ? ' Coder' : role === 'reviewer' ? ' Reviewer' : '';
+  return customName?.trim() || providerName + roleLabel;
+}
+
+export const defaultRoleBriefs = {
+  coder: 'You are acting as a coder for this project. Implement the changes I request and ask before expanding scope. Follow the IDE’s permission prompts. Summarize what changed and how you verified it.',
+  reviewer: 'You are acting as a reviewer for this project. Review the proposed changes without editing files. Report findings with severity, evidence, and the scenario that triggers each issue.',
+} satisfies Record<ChatRole, string>;
+
 export type WorkspaceTab = (
   | { kind: 'document'; path: string; preview?: boolean }
-  | { kind: 'chat'; sessionId: string; providerId?: string }
-  | { kind: 'new-chat'; providerId: string }
+  | { kind: 'chat'; sessionId: string; providerId?: string; role?: ChatRole; briefs?: ChatBriefs; customName?: string }
+  | { kind: 'new-chat'; providerId: string; role?: ChatRole; briefs?: ChatBriefs; customName?: string }
   | { kind: 'terminal' }) & { group?: CanvasGroup };
 
 export type WorkspaceLayout = { version: 2; explorerHidden: boolean; explorerRatio: number };
 export type Workspace = {
   project: string;
+  chatRoles?: Record<string, ChatRoleSettings>;
   tabs: WorkspaceTab[];
   selectedIndexes: Record<number, number>;
   focusedGroup: CanvasGroup;
@@ -23,8 +38,23 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+function readChatRole(value: Record<string, unknown>): ChatRoleSettings {
+  const role = value.role === 'coder' || value.role === 'reviewer' ? value.role : undefined;
+  const briefs: ChatBriefs = {};
+  if (record(value.briefs)) {
+    for (const key of ['coder', 'reviewer'] as const) {
+      const brief = value.briefs[key];
+      if (typeof brief === 'string') briefs[key] = brief;
+    }
+  }
+  if (role && briefs[role] === undefined && typeof value.roleBrief === 'string') briefs[role] = value.roleBrief;
+  const customName = typeof value.customName === 'string' ? value.customName.trim() || undefined : undefined;
+  return { role, briefs, customName };
+}
+
 function workspaceTab(value: unknown): WorkspaceTab | undefined {
   if (!record(value)) return;
+  const settings = readChatRole(value);
   switch (value.kind) {
     case 'document':
       if (typeof value.path === 'string' && value.path) {
@@ -32,10 +62,10 @@ function workspaceTab(value: unknown): WorkspaceTab | undefined {
       }
       return;
     case 'chat':
-      if (typeof value.sessionId === 'string' && value.sessionId) return { kind: 'chat', sessionId: value.sessionId, providerId: typeof value.providerId === 'string' ? value.providerId : undefined };
+      if (typeof value.sessionId === 'string' && value.sessionId) return { kind: 'chat', sessionId: value.sessionId, ...settings, providerId: typeof value.providerId === 'string' ? value.providerId : undefined };
       return;
     case 'new-chat':
-      if (typeof value.providerId === 'string' && value.providerId) return { kind: 'new-chat', providerId: value.providerId };
+      if (typeof value.providerId === 'string' && value.providerId) return { kind: 'new-chat', providerId: value.providerId, ...settings };
       return;
     case 'terminal': return { kind: 'terminal' };
   }
@@ -106,6 +136,8 @@ export function readWorkspaces(): Workspace[] {
       const explorerRatio = layout.explorerRatio;
       projects.set(value.project, {
         project: value.project, tabs, selectedIndexes, focusedGroup, tree, collapsedZones,
+        chatRoles: record(value.chatRoles) ? Object.fromEntries(Object.entries(value.chatRoles)
+          .flatMap(([id, settings]) => record(settings) ? [[id, readChatRole(settings)]] : [])) : {},
         layout: {
           version: 2,
           explorerHidden: layout.explorerHidden === true,

@@ -8,7 +8,7 @@ const fileTypes = [
   { icon: FileJson, extensions: 'json jsonc jsonl' },
   { icon: Settings2, extensions: 'conf env ini lock properties toml yaml yml' },
   { icon: FileText, extensions: 'md mdx pdf rst txt' },
-  { icon: FileImage, extensions: 'avif bmp gif ico jpeg jpg png svg tiff webp' },
+  { icon: FileImage, extensions: 'avif bmp gif ico jpeg jpg png svg tif tiff webp' },
   { icon: FileAudio, extensions: 'aac flac m4a mp3 ogg wav' },
   { icon: FileVideo, extensions: 'avi mkv mov mp4 webm' },
   { icon: FileArchive, extensions: '7z bz2 gz rar tar xz zip' },

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 pub mod acp;
 mod agents;
+pub mod attachments;
 pub mod diagnostics;
 pub mod discovery;
 pub mod platform;

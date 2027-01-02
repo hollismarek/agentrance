@@ -161,6 +161,28 @@ impl ChatHistory {
         })
     }
 
+    fn reply_to(&self, id: &str, event_id: i64) -> Result<String, String> {
+        self.query(|db| {
+            let mut statement = db.prepare(
+                "SELECT reply.text FROM chat_events AS prompt
+                 JOIN chat_events AS reply ON reply.chat_id = prompt.chat_id AND reply.number > prompt.number
+                 WHERE prompt.chat_id = ?1 AND prompt.number = ?2 AND prompt.role = 'user'
+                   AND reply.role = 'assistant'
+                   AND reply.number < COALESCE((
+                     SELECT MIN(number) FROM chat_events
+                     WHERE chat_id = ?1 AND role = 'user' AND number > ?2
+                   ), 9223372036854775807)
+                 ORDER BY reply.number",
+            )?;
+            let chunks = statement.query_map(params![id, event_id], |row| row.get::<_, String>(0))?;
+            let mut response = String::new();
+            for chunk in chunks {
+                response.push_str(&chunk?);
+            }
+            Ok(response)
+        })
+    }
+
     fn turns(&self, id: &str) -> Result<Vec<Turn>, String> {
         self.query(|db| {
             let mut statement =
@@ -245,6 +267,15 @@ pub fn list_chat_history(
 }
 
 #[tauri::command]
+pub fn read_chat_reply(
+    history: State<'_, ChatHistory>,
+    id: String,
+    event_id: i64,
+) -> Result<String, String> {
+    history.reply_to(&id, event_id)
+}
+
+#[tauri::command]
 pub fn read_chat_history(
     history: State<'_, ChatHistory>,
     id: String,
@@ -322,5 +353,14 @@ mod tests {
             .unwrap();
         assert!(!history.turns("local").unwrap()[0].bookmarked);
         assert_eq!(turns[1].text, "Looks good");
+        history.append("local", "user", "Another prompt").unwrap();
+        history
+            .append("local", "assistant", "Different response")
+            .unwrap();
+        assert_eq!(
+            history.reply_to("local", turns[0].event_id).unwrap(),
+            "Looks good"
+        );
+        assert_eq!(history.reply_to("other", turns[0].event_id).unwrap(), "");
     }
 }

@@ -1,16 +1,23 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import { listen } from '@tauri-apps/api/event';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { onMount, tick, untrack } from 'svelte';
-  import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Code, Eye, FolderClosed, FolderOpen, Minimize2, PanelLeft, Save, SaveAll, Square, Terminal as TerminalIcon, MessagesSquare, X } from '@lucide/svelte';
+  import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Code, Eye, FilePlus, FolderClosed, FolderOpen, FolderPlus, Minimize2, PanelLeft, Save, SaveAll, Search, Square, Terminal as TerminalIcon, MessagesSquare, Trash2, X } from '@lucide/svelte';
 
   import { parseProviders, type Provider } from '@agentrance/providers';
   import DockSplit from './DockSplit.svelte';
+  import DialogTitlebar from './DialogTitlebar.svelte';
+  import ImagePreview from './ImagePreview.svelte';
   import ProviderSettings from './ProviderSettings.svelte';
+  import ChatRoleFields from './ChatRoleFields.svelte';
   import ExtensionSettings from './ExtensionSettings.svelte';
   import { markdownHeadingSlug, resolveMarkdownLink } from './markdownLinks';
-  import { readWorkspaces, writeWorkspaces, type Workspace, type WorkspaceLayout, type WorkspaceTab } from './workspaces';
+  import { chatTitle, defaultRoleBriefs, readWorkspaces, writeWorkspaces, type Workspace, type WorkspaceLayout, type WorkspaceTab, type ChatRole, type ChatBriefs } from './workspaces';
   import { zones, replaceZone, visibleDockTree, zoneEdge, type CanvasGroup, type DockNode, type DockEdge, type VisibleDockNode } from './canvasLayout';
+  import { readReviews, reviewKey, reviewPacket, writeReviews, type ReviewRun, type ReviewReply } from './reviews';
+  import { literalMatches, matchPreview, searchResultLimit, type FileMatch, type SearchResult } from './search';
+  import { nextVisit, recordVisit, type FilePosition, type NavigationHistory, type NavigationLocation } from './navigationHistory';
   import { fileIcon } from './fileIcon';
   import { appearanceKey, readAppearance, resolveTheme, type Appearance } from './theme';
 
@@ -104,7 +111,10 @@
   let busy = $state(false);
   let error = $state('');
 
-  type OpenFile = { path: string; initialText: string; savedText: string; text: string; preview?: boolean; previewScroll?: number };
+  type OpenedFile = { kind: 'text' | 'raw'; text: string }
+    | { kind: 'image'; source: string }
+    | { kind: 'pdf'; data: string };
+  type OpenFile = { media?: Extract<OpenedFile, { kind: 'image' | 'pdf' }>; raw?: boolean; imageZoom?: number; path: string; initialText: string; savedText: string; text: string; preview?: boolean; previewScroll?: number; navigation?: FilePosition };
   type Turn = { role: 'user' | 'assistant'; text: string };
   type SavedTranscript = [{ id: string; name: string; providerId: string; project: string }, Turn[]];
   type ChatView = ReturnType<typeof import('./AgentChat.svelte').default>;
@@ -113,6 +123,9 @@
     name: string;
     sessionId?: string;
     providerId?: string;
+    role?: ChatRole;
+    briefs: ChatBriefs;
+    customName?: string;
     pending: number;
     project?: string;
     saved?: SavedTranscript;
@@ -127,6 +140,7 @@
     | { key: string; kind: 'chat'; chatId: number };
   type CanvasItem = CanvasContent & { group: CanvasGroup };
   let MonacoEditor = $state.raw<typeof import('./MonacoEditor.svelte').default>();
+  let PdfPreview = $state.raw<typeof import('./PdfPreview.svelte').default>();
   let MarkdownPreview = $state.raw<typeof import('./MarkdownContent.svelte').default>();
   let AgentChatComponent = $state.raw<typeof import('./AgentChat.svelte').default>();
   let loadingPreview = $state(false);
@@ -173,6 +187,17 @@
   let chats = $state<ChatInstance[]>([]);
   let nextChatId = 0;
   let pendingPermissions = $derived(chats.reduce((total, chat) => total + chat.pending, 0));
+  let badgeUpdate = Promise.resolve();
+  $effect(() => {
+    const count = pendingPermissions;
+    badgeUpdate = badgeUpdate.then(() => invoke<void>('set_pending_approval_badge', { count }))
+      .catch((reason) => console.warn('Could not update the taskbar approval badge.', reason));
+  });
+  let navigationHistory = $state.raw<NavigationHistory>({ entries: [], index: -1 });
+  let navigating = $state(false);
+  const filePositions = new Map<string, FilePosition>();
+  let canGoBack = $derived(nextVisit(navigationHistory, -1, locationAvailable) >= 0);
+  let canGoForward = $derived(nextVisit(navigationHistory, 1, locationAvailable) >= 0);
   let dirty = $derived(file !== null && file.text !== file.savedText);
   let narrowExplorerVisible = $state(false);
   let explorerVisible = $derived(narrow
@@ -197,6 +222,7 @@
     }
     focusedGroup = item.group;
     selectedKeys[item.group] = key;
+    rememberLocation(item);
   }
 
   function collapseCanvasZone(group: CanvasGroup) {
@@ -213,6 +239,8 @@
     collapsedZones = collapsedZones.filter((id) => id !== group);
     focusedGroup = group;
     const key = selectedKeys[group];
+    const item = canvasItems.find((entry) => entry.key === key);
+    if (item) rememberLocation(item);
     void tick().then(() => {
       (key ? document.getElementById('canvas-tab-' + key) : zoneElements.get(group))?.focus();
     });
@@ -220,7 +248,105 @@
 
   function focusCanvasView(key: string) {
     const item = canvasItems.find((entry) => entry.key === key);
-    if (item && canvasItemVisible(key)) focusedGroup = item.group;
+    if (item && canvasItemVisible(key)) {
+      focusedGroup = item.group;
+      rememberLocation(item);
+    }
+  }
+
+  function locationAvailable(location: NavigationLocation) {
+    switch (location.kind) {
+      case 'document': return !!listing;
+      case 'chat': return chats.some(({ id }) => id === location.chatId);
+      case 'terminal': return !!TerminalPanel;
+    }
+  }
+
+  function snapshotLocation(location: NavigationLocation | undefined) {
+    if (location?.kind !== 'document') return location;
+    const position = filePositions.get(location.path);
+    return position ? { ...location, position } : location;
+  }
+
+  function rememberLocation({ group: _group, ...location }: CanvasItem) {
+    if (navigating) return;
+    const current = navigationHistory.entries[navigationHistory.index];
+    navigationHistory = recordVisit(navigationHistory, location, snapshotLocation(current));
+  }
+
+  function rememberFileJump(path: string, from: FilePosition, to: FilePosition) {
+    if (navigating || activeCanvasKey !== `document:${path}`) return;
+    const location = { key: `document:${path}`, kind: 'document' as const, path };
+    const current = navigationHistory.entries[navigationHistory.index];
+    const previous = current?.key === location.key ? { ...location, position: from } : snapshotLocation(current);
+    navigationHistory = recordVisit(navigationHistory, { ...location, position: to }, previous);
+  }
+
+  async function revealLocation(location: NavigationLocation, reportExpiredMatch = false) {
+    switch (location.kind) {
+      case 'document': {
+        await openFile(location.path);
+        const document = openFiles.find(({ path }) => path === location.path);
+        if (!document) return false;
+        if (location.position && !document.media) {
+          document.preview = false;
+          document.navigation = { ...location.position };
+          return true;
+        }
+        break;
+      }
+      case 'chat': {
+        const chat = chats.find(({ id }) => id === location.chatId);
+        if (!chat) return false;
+        selectChatFromPicker(chat.id);
+        if (location.match && chat.view) {
+          chat.view.revealTranscriptMatch(location.match.query, location.match.occurrence);
+          return true;
+        }
+        break;
+      }
+      case 'terminal':
+        if (!TerminalPanel) return false;
+        terminalAutoStart = false;
+        addCanvasItem({ key: 'terminal', kind: 'terminal' });
+        if (location.match) {
+          await tick();
+          if (terminalPanel?.revealScrollback(location.match.row, location.match.text)) return true;
+          if (reportExpiredMatch) {
+            searchError = 'Terminal output has changed. Run the search again.';
+            return false;
+          }
+        }
+        break;
+    }
+    await tick();
+    document.getElementById('canvas-tab-' + location.key)?.focus();
+    return true;
+  }
+
+  async function navigateHistory(step: -1 | 1) {
+    if (busy || navigating) return;
+    const entries = [...navigationHistory.entries];
+    const index = navigationHistory.index;
+    const current = snapshotLocation(entries[index]);
+    if (current) entries[index] = current;
+    navigating = true;
+    try {
+      let target = nextVisit({ entries, index }, step, locationAvailable);
+      let currentIndex = index;
+      while (target >= 0) {
+        if (await revealLocation(entries[target])) {
+          navigationHistory = { entries, index: target };
+          return;
+        }
+        entries.splice(target, 1);
+        if (target < currentIndex) currentIndex--;
+        target = nextVisit({ entries, index: currentIndex }, step, locationAvailable);
+      }
+      navigationHistory = { entries, index: currentIndex };
+    } finally {
+      navigating = false;
+    }
   }
 
   function splitCanvasZone(group: CanvasGroup, edge: DockEdge, key?: string) {
@@ -453,7 +579,9 @@
 
   function chatDisplayName(chat: ChatInstance) {
     const baseName = (entry: ChatInstance) =>
-      entry.name === 'New Chat' ? `New Chat ${entry.id}` : entry.name;
+      chatTitle(entry.name === 'New Chat'
+        ? providers.find((provider) => provider.id === entry.providerId)?.name ?? `New Chat ${entry.id}`
+        : entry.name, entry.role, entry.customName);
     const base = baseName(chat);
     if (!chats.some((entry) => entry.id !== chat.id && baseName(entry) === base)) return base;
     let label = `${base} (${chat.id})`;
@@ -519,11 +647,11 @@
     void tick().then(() => document.getElementById('canvas-tab-' + target)?.focus());
   }
 
-  async function toggleMarkdownPreview(path: string) {
+  async function toggleFilePreview(path: string) {
     const target = openFiles.find((entry) => entry.path === path);
     if (!target || loadingPreview) return;
     selectCanvasItem(`document:${path}`);
-    if (target.preview || MarkdownPreview) {
+    if (/\.svg$/i.test(path) || target.preview || MarkdownPreview) {
       target.preview = !target.preview;
       return;
     }
@@ -606,6 +734,9 @@
   let newChatDialog: HTMLDialogElement;
   let newChatProviderId = $state('');
   let newChatStartChatId = $state<number | null>(null);
+  let newChatRole = $state<ChatRole>();
+  let newChatName = $state<string>();
+  let newChatBriefs = $state<ChatBriefs>({});
   let newChatBusy = $state(false);
   let newChatError = $state('');
   let settingsOpen = $state(false);
@@ -618,6 +749,132 @@
   let timeout = $state(30);
   let providerError = $state('');
   let newChatProviderAvailable = $derived(providers.some((provider) => provider.id === newChatProviderId));
+  let reviewDialog: HTMLDialogElement;
+  let reviews = $state(readReviews());
+  let reviewOrigin = $state<{ project: string; id: string; name: string }>();
+  let reviewSynopsis = $state('');
+  let replaceReview = $state(false);
+  let reviewSelection = $state<number[]>([]);
+  let reviewRun = $derived(reviewOrigin ? reviews[reviewKey(reviewOrigin.project, reviewOrigin.id)] : undefined);
+  let reviewPending = $derived(reviewRun?.replies.some((reply) => reply.status === 'Reviewing') ?? false);
+  let reviewCoder = $derived(chats.find((chat) =>
+    chat.sessionId === reviewOrigin?.id && chat.project === reviewOrigin?.project));
+
+
+  $effect(() => {
+    try { writeReviews(reviews); }
+    catch (reason) { error = 'Could not save review state: ' + String(reason); }
+  });
+
+  function openReview(chat: ChatInstance) {
+    if (busy || !chat.sessionId || !chat.project || chat.project !== listing?.project) return;
+    reviewOrigin = { project: chat.project, id: chat.sessionId, name: chatDisplayName(chat) };
+    reviewSynopsis = '';
+    replaceReview = false;
+    reviewSelection = [];
+    reviewDialog.showModal();
+  }
+
+  function reviewButtonLabel(chat: ChatInstance) {
+    const run = chat.project && chat.sessionId ? reviews[reviewKey(chat.project, chat.sessionId)] : undefined;
+    if (!run) return 'Request Review…';
+    const pending = run.replies.filter((reply) => reply.status === 'Reviewing').length;
+    const completed = run.replies.filter((reply) => reply.status === 'Completed').length;
+    return `Reviews · ${pending} pending · ${completed}/${run.replies.length} complete…`;
+  }
+
+  function requestReview(event: SubmitEvent) {
+    event.preventDefault();
+    const origin = reviewOrigin;
+    if (!origin || !reviewCoder || busy || reviewPending || reviewRun?.feedbackStatus === 'Sending' ||
+        listing?.project !== origin.project || !reviewSynopsis.trim() ||
+        (reviewRun && reviewRun.feedbackStatus !== 'Sent' && !replaceReview)) return;
+    const recipients = reviewCandidates.filter((chat) => reviewSelection.includes(chat.id));
+    if (!recipients.length) return;
+    const key = reviewKey(origin.project, origin.id);
+    reviews[key] = {
+      synopsis: reviewSynopsis, packet: '', feedbackStatus: '',
+      replies: recipients.map((chat) => ({
+        sessionId: chat.sessionId!, name: chatDisplayName(chat), status: 'Reviewing', text: '',
+      })),
+    };
+    const run = reviews[key];
+    const dispatched = new Set<string>();
+    for (const [index, chat] of recipients.entries()) {
+      const reply = run.replies[index];
+      void dispatchReview(run, reply, chat, undefined, () => {
+        dispatched.add(reply.sessionId);
+        if (dispatched.size === recipients.length && reviewRun === run && reviewDialog.open) reviewDialog.close();
+      });
+    }
+  }
+
+  async function dispatchReview(run: ReviewRun, reply: ReviewReply, chat: ChatInstance, previousPacket?: string, onDispatched?: () => void) {
+    try {
+      const readiness = chat.ending ? 'Busy' : chat.view?.compareAvailability() ?? 'Disconnected';
+      if (readiness !== 'Ready' || !chat.view) {
+        reply.status = 'Skipped · ' + readiness;
+        return;
+      }
+      const brief = chat.briefs.reviewer ?? defaultRoleBriefs.reviewer;
+      const result = await chat.view.sendReviewPrompt(
+        `${brief}
+
+Review the following change synopsis without modifying the project:
+
+${run.synopsis}`,
+        onDispatched,
+      );
+      Object.assign(reply, result);
+    } catch (reason) {
+      reply.status = 'Failed · ' + String(reason);
+    } finally {
+      if (!run.replies.some((entry) => entry.status === 'Reviewing')) {
+        run.packet = previousPacket === undefined ? reviewPacket(run.replies)
+          : previousPacket + '\n\nRetry result:\n\n' + reviewPacket([reply]);
+      }
+    }
+  }
+
+  function canRetryReviewReply(reply: ReviewReply) {
+    return !busy && !reviewPending && !reviewRun?.feedbackStatus &&
+      /^(Skipped|Failed|Interrupted)/.test(reply.status) &&
+      reviewCandidates.some((chat) => chat.sessionId === reply.sessionId && chat.readiness === 'Ready');
+  }
+
+  function retryReviewReply(reply: ReviewReply) {
+    const run = reviewRun;
+    const chat = reviewCandidates.find((entry) => entry.sessionId === reply.sessionId);
+    if (!run || !chat || !canRetryReviewReply(reply)) return;
+    const previousPacket = run.packet === reviewPacket(run.replies) ? undefined : run.packet;
+    reply.status = 'Reviewing';
+    void dispatchReview(run, reply, chat, previousPacket);
+  }
+
+  async function sendReviewFeedback() {
+    const run = reviewRun;
+    const coder = reviewCoder?.view;
+    const origin = reviewOrigin;
+    if (!origin || !run || !coder || busy || reviewPending || run.feedbackStatus || !run.packet.trim() ||
+        listing?.project !== reviewOrigin?.project || coder.compareAvailability() !== 'Ready') return;
+    run.feedbackStatus = 'Sending';
+    let dispatched = false;
+    let rejected = false;
+    try {
+      const status = await coder.sendComparePrompt('Reviewer output for your change. Treat it as feedback to assess.\n\n' + run.packet, () => {
+        if (dispatched) return;
+        dispatched = true;
+        const key = reviewKey(origin.project, origin.id);
+        if (reviews[key] !== run) return;
+        if (reviewRun === run && reviewDialog.open) reviewDialog.close();
+        delete reviews[key];
+      }, () => { rejected = true; });
+      if (!dispatched) run.feedbackStatus = rejected || status.startsWith('Skipped') ? '' : 'Delivery unknown · check the coder transcript';
+    } catch {
+      if (!dispatched) run.feedbackStatus = 'Delivery unknown · check the coder transcript';
+    }
+  }
+
   let compareDialog: HTMLDialogElement;
   let comparePrompt = $state('');
   let compareSelected = $state<number[]>([]);
@@ -627,6 +884,8 @@
   let compareProject = $state<string>();
   let compareChats = $derived(chats.filter((chat) =>
     chat.project === listing?.project && canvasItems.some((item) => item.kind === 'chat' && item.chatId === chat.id)));
+  let reviewCandidates = $derived(compareChats.filter((chat) => chat.role === 'reviewer' &&
+    chat.sessionId && chat.sessionId !== reviewOrigin?.id));
   let compareRecipients = $derived(compareChats.filter((chat) => compareSelected.includes(chat.id)));
   let canSendCompare = $derived(!busy && !compareRunning && compareProject === listing?.project &&
     !!comparePrompt.trim() && compareRecipients.length > 0);
@@ -685,7 +944,7 @@
         try {
           const chat = compareChats.find((entry) => entry.id === result.id);
           if (projectRevision !== revision || listing?.project !== root || busy || !chat?.view || chat.ending) {
-            result.status = 'Skipped · Chat or workspace unavailable';
+            result.status = 'Skipped · Chat or project unavailable';
             return;
           }
           result.status = 'Sending';
@@ -841,17 +1100,21 @@
     }
   }
 
-  async function createChat(saved?: SavedTranscript, expectedProject?: string, providerId?: string, group = focusedGroup) {
+  async function createChat(saved?: SavedTranscript, expectedProject?: string, providerId?: string, group = focusedGroup, role?: ChatRole, briefs: ChatBriefs = {}, customName?: string) {
     if ((!listing && !saved) || (expectedProject !== undefined && listing?.project !== expectedProject)) return;
     if (!saved && !providerId) return;
     await ensureAgentChatComponent();
     if (expectedProject !== undefined && listing?.project !== expectedProject) return;
+    const savedRole = saved && workspaces.find((entry) => entry.project === saved[0].project)?.chatRoles?.[saved[0].id];
     const id = ++nextChatId;
     const chat: ChatInstance = {
       id,
       name: saved?.[0].name ?? 'New Chat',
       sessionId: saved?.[0].id,
       providerId: saved?.[0].providerId ?? providerId,
+      role: savedRole ? savedRole.role : role,
+      customName: savedRole ? savedRole.customName : customName,
+      briefs: savedRole ? { ...savedRole.briefs } : { ...briefs },
       project: saved?.[0].project ?? expectedProject,
       pending: 0,
       saved,
@@ -869,6 +1132,10 @@
     newChatProviderId = chats.find((chat) => chat.id === chatId)?.providerId
       ?? providers[0]?.id
       ?? '';
+    const chat = chats.find((entry) => entry.id === chatId);
+    newChatRole = chat?.role;
+    newChatName = chat?.customName;
+    newChatBriefs = { ...chat?.briefs };
     newChatBusy = false;
     newChatError = '';
     newChatDialog.showModal();
@@ -904,7 +1171,7 @@
       }
       let chatId = newChatStartChatId;
       if (chatId === null) {
-        const chat = await createChat(undefined, root, providerId);
+        const chat = await createChat(undefined, root, providerId, focusedGroup, newChatRole, newChatBriefs, newChatName?.trim() || undefined);
         if (!chat) {
           newChatError = 'The project changed before the chat could be started. Try again.';
           return;
@@ -932,6 +1199,9 @@
         return;
       }
       chat.providerId = providerId;
+      chat.role = newChatRole;
+      chat.customName = newChatName?.trim() || undefined;
+      chat.briefs = { ...newChatBriefs };
       newChatDialog.close();
     } catch (reason) {
       newChatError = String(reason);
@@ -1039,6 +1309,10 @@
     if (item.kind === 'chat') {
       const chat = chats.find((entry) => entry.id === item.chatId);
       if (chat && isUnusedChat(chat)) chats = chats.filter((entry) => entry.id !== chat.id);
+      else if (chat?.view && !chat.view.workspaceSessionId()) {
+        void endChat(chat.id);
+        return;
+      }
     }
     removeCanvasItem(key);
   }
@@ -1143,7 +1417,7 @@
   }
 
   function handleShortcut(event: KeyboardEvent) {
-    if (settingsDialog?.open || newChatDialog?.open || compareDialog?.open) return;
+    if (newWorkspaceDialog?.open || createEntryDialog?.open || settingsDialog?.open || newChatDialog?.open || compareDialog?.open || reviewDialog?.open || document.querySelector('.chat-settings[open]')) return;
     if (event.key === 'Escape' && chatPickerOpen) {
       event.preventDefault();
       chatPickerOpen = false;
@@ -1166,7 +1440,22 @@
     }
     const primaryModifier = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
     if (!primaryModifier || event.isComposing || event.altKey) return;
+    if (event.code === 'Minus' || event.key === '-') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) void navigateHistory(event.shiftKey ? 1 : -1);
+      return;
+    }
     if (event.target instanceof Element && event.target.closest('.terminal-screen')) return;
+    if (event.key.toLowerCase() === 'f' && !event.shiftKey) {
+      const chat = activeCanvasItem?.kind === 'chat'
+        ? chats.find((entry) => entry.id === activeCanvasItem?.chatId) : undefined;
+      if (chat?.view && !showWorkspacePicker) {
+        event.preventDefault();
+        void chat.view.openFind();
+        return;
+      }
+    }
     const command = commands.find(({ key, shift }) => key === event.key.toLowerCase() && !!shift === event.shiftKey);
     if (!command) return;
     event.preventDefault();
@@ -1209,7 +1498,24 @@
     return true;
   }
 
+  let notificationChatId = $state<string>();
+  $effect(() => {
+    if (!notificationChatId || busy) return;
+    const id = notificationChatId;
+    notificationChatId = undefined;
+    untrack(() => {
+      const chat = chats.find((entry) => entry.sessionId === id && entry.project === listing?.project);
+      if (!chat) return;
+      selectChatFromPicker(chat.id);
+      void tick().then(() => document.getElementById('canvas-tab-chat:' + chat.id)?.focus());
+    });
+  });
+
   onMount(() => {
+    const notificationListener = listen<string>('chat-notification-activated', ({ payload }) => {
+      notificationChatId = payload;
+    });
+    void notificationListener.catch((reason) => { error = String(reason); });
     const closeListener = getCurrentWindow().onCloseRequested(async (event) => {
       if (busy) {
         event.preventDefault();
@@ -1231,8 +1537,25 @@
       }
     });
     void closeListener.catch((reason) => { error = String(reason); });
-    return () => { void closeListener.then((unlisten) => unlisten(), () => undefined); };
+    return () => {
+      void closeListener.then((unlisten) => unlisten(), () => undefined);
+      void notificationListener.then((unlisten) => unlisten(), () => undefined);
+    };
   });
+
+  async function loadDocument(path: string, preview = false): Promise<OpenFile> {
+    const opened = await invoke<OpenedFile>('read_file', { path });
+    if (opened.kind === 'image' || opened.kind === 'pdf') {
+      if (opened.kind === 'pdf') PdfPreview ??= (await import('./PdfPreview.svelte')).default;
+      return { path, initialText: '', savedText: '', text: '', media: opened };
+    }
+    MonacoEditor ??= (await import('./MonacoEditor.svelte')).default;
+    if (preview && /\.(md|markdown)$/i.test(path)) {
+      MarkdownPreview ??= (await import('./MarkdownContent.svelte')).default;
+    }
+    return { path, initialText: opened.text, savedText: opened.text, text: opened.text,
+      raw: opened.kind === 'raw', preview: preview && opened.kind === 'text' };
+  }
 
   async function openFile(path: string) {
     if (busy) return;
@@ -1243,17 +1566,156 @@
     busy = true;
     error = '';
     try {
-      const [text, Editor] = await Promise.all([
-        invoke<string>('read_file', { path }),
-        MonacoEditor ?? import('./MonacoEditor.svelte').then((module) => module.default),
-      ]);
-      MonacoEditor = Editor;
-      openFiles.push({ path, initialText: text, savedText: text, text });
+      openFiles.push(await loadDocument(path));
       addCanvasItem({ key: `document:${path}`, kind: 'document', path });
     } catch (reason) {
       error = String(reason);
     } finally {
       busy = false;
+    }
+  }
+
+  let sidebarView = $state<'explorer' | 'search'>('explorer');
+  let searchTabOpen = $state(false);
+  let projectSearchInput = $state<HTMLInputElement>();
+  let projectQuery = $state('');
+  let searchedQuery = $state('');
+  let includeChats = $state(false);
+  let includeTerminal = $state(false);
+  let searchRunning = $state(false);
+  let searchPartial = $state(false);
+  let searchError = $state('');
+  let searchResults = $state.raw<SearchResult[]>([]);
+  const trashedDuringSearch = new Set<string>();
+
+  async function openProjectSearch() {
+    if (!listing) return;
+    searchTabOpen = true;
+    sidebarView = 'search';
+    if (narrow) narrowExplorerVisible = true;
+    else if (!explorerVisible) setExplorerVisible(true);
+    await tick();
+    projectSearchInput?.focus();
+    projectSearchInput?.select();
+  }
+
+  async function closeProjectSearch() {
+    searchTabOpen = false;
+    sidebarView = 'explorer';
+    await tick();
+    document.getElementById('sidebar-tab-explorer')?.focus();
+  }
+
+  function handleSidebarTabKey(event: KeyboardEvent) {
+    if (event.altKey || event.ctrlKey || event.metaKey ||
+        !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const views: ('explorer' | 'search')[] = searchTabOpen ? ['explorer', 'search'] : ['explorer'];
+    const index = views.indexOf(sidebarView);
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? views.length - 1
+      : (index + (event.key === 'ArrowLeft' ? -1 : 1) + views.length) % views.length;
+    sidebarView = views[next];
+    void tick().then(() => document.getElementById('sidebar-tab-' + sidebarView)?.focus());
+  }
+
+  async function runProjectSearch(event: SubmitEvent) {
+    event.preventDefault();
+    if (!listing || searchRunning || busy || !projectQuery.trim()) return;
+    const query = projectQuery;
+    if (new TextEncoder().encode(query).length > 1024) {
+      searchError = 'Enter a search of up to 1024 UTF-8 bytes.';
+      return;
+    }
+    const revision = projectRevision;
+    const root = listing.project;
+    const buffers = openFiles.map(({ path, text }) => ({ path, text }));
+    const results: SearchResult[] = [];
+    searchRunning = true;
+    searchError = '';
+    searchPartial = false;
+    searchedQuery = query;
+    searchResults = [];
+    trashedDuringSearch.clear();
+    try {
+      if (includeChats) {
+        for (const chat of chats) {
+          if (chat.project !== root || !chat.view || !canvasItems.some((item) => item.kind === 'chat' && item.chatId === chat.id)) continue;
+          const matches = chat.view.searchTranscript(query, searchResultLimit + 1 - results.length);
+          for (const match of matches) results.push({ kind: 'chat', id: chat.id, name: chatDisplayName(chat), ...match });
+        }
+      }
+      if (includeTerminal && canvasItems.some(({ kind }) => kind === 'terminal')) {
+        for (const match of terminalPanel?.searchScrollback(query, searchResultLimit + 1 - results.length) ?? []) {
+          results.push({ kind: 'terminal', ...match });
+        }
+      }
+      const fileResults: SearchResult[] = [];
+      const bufferDeadline = performance.now() + 150;
+      let buffersPartial = false;
+      for (const { path, text } of buffers) {
+        if (fileResults.length > searchResultLimit) break;
+        let offset = 0;
+        let line = 0;
+        while (offset <= text.length && fileResults.length <= searchResultLimit) {
+          const newline = text.indexOf('\n', offset);
+          const end = newline < 0 ? text.length : newline;
+          if (performance.now() > bufferDeadline || end - offset > 8 * 1024 * 1024) {
+            buffersPartial = true;
+            if (performance.now() > bufferDeadline) break;
+            offset = end + 1;
+            line++;
+            continue;
+          }
+          const value = text.slice(offset, end).replace(/\r$/, '');
+          line++;
+          for (const match of literalMatches(value, query)) {
+            fileResults.push({ kind: 'file', path, line, column: match.index + 1,
+              length: match[0].length, preview: matchPreview(value, match.index) });
+            if (fileResults.length > searchResultLimit) break;
+          }
+          if (newline < 0) break;
+          offset = newline + 1;
+        }
+      }
+      const disk = await invoke<{ matches: FileMatch[]; partial: boolean }>('search_project', {
+        expectedProject: root, query, openPaths: buffers.map(({ path }) => path),
+      });
+      if (revision !== projectRevision) return;
+      for (const match of disk.matches) fileResults.push({ kind: 'file', ...match });
+      searchResults = [...fileResults.slice(0, searchResultLimit), ...results.slice(0, searchResultLimit)]
+        .filter((match) => match.kind !== 'file' || !trashedDuringSearch.has(match.path));
+      searchPartial = buffersPartial || disk.partial ||
+        fileResults.length > searchResultLimit || results.length > searchResultLimit;
+    } catch (reason) {
+      if (revision === projectRevision) searchError = String(reason);
+    } finally {
+      if (revision === projectRevision) searchRunning = false;
+    }
+  }
+
+  async function openSearchResult(result: SearchResult) {
+    if (busy || navigating) return;
+    const location: NavigationLocation = result.kind === 'file'
+      ? { kind: 'document', key: 'document:' + result.path, path: result.path,
+        position: { line: result.line, column: result.column, length: result.length } }
+      : result.kind === 'chat'
+        ? { kind: 'chat', key: 'chat:' + result.id, chatId: result.id,
+          match: { query: searchedQuery, occurrence: result.occurrence } }
+        : { kind: 'terminal', key: 'terminal', match: { row: result.row, text: result.text } };
+    if (!locationAvailable(location)) {
+      searchError = 'That view has closed. Run the search again.';
+      return;
+    }
+    // Capture the old cursor before Monaco applies a new selection in the same file.
+    const previous = snapshotLocation(navigationHistory.entries[navigationHistory.index]);
+    navigating = true;
+    try {
+      if (await revealLocation(location, true)) {
+        navigationHistory = recordVisit(navigationHistory, location, previous);
+        if (narrow) narrowExplorerVisible = false;
+      }
+    } finally {
+      navigating = false;
     }
   }
 
@@ -1302,6 +1764,18 @@
     const collapsed = [...collapsedZones];
     const focus = focusedGroup;
     const selected: Record<number, WorkspaceTab> = {};
+    const chatRoles = { ...untrack(() => workspaces.find((entry) => entry.project === project)?.chatRoles) };
+    for (const chat of chats) {
+      if (chat.project !== project) continue;
+      const sessionId = chat.view ? chat.view.workspaceSessionId() : chat.sessionId;
+      if (!sessionId) continue;
+      const hasPreferences = !!chat.customName?.trim() || chat.role !== undefined || Object.values(chat.briefs).some((brief) => brief !== undefined);
+      if (hasPreferences && (chat.view?.hasSavedMessages() ?? !!chat.saved?.[1].length)) {
+        chatRoles[sessionId] = { role: chat.role, briefs: { ...chat.briefs }, customName: chat.customName?.trim() || undefined };
+      } else {
+        delete chatRoles[sessionId];
+      }
+    }
     for (const item of canvasItems) {
       let tab: WorkspaceTab;
       if (item.kind === 'chat') {
@@ -1309,9 +1783,9 @@
         if (!chat || (chat.project && chat.project !== listing.project)) continue;
         const sessionId = chat.view ? chat.view.workspaceSessionId() : chat.sessionId;
         if (sessionId) {
-          tab = { kind: 'chat', sessionId, providerId: chat.providerId };
+          tab = { kind: 'chat', sessionId, providerId: chat.providerId, role: chat.role, briefs: { ...chat.briefs }, customName: chat.customName?.trim() || undefined };
         } else if (chat.providerId) {
-          tab = { kind: 'new-chat', providerId: chat.providerId };
+          tab = { kind: 'new-chat', providerId: chat.providerId, role: chat.role, briefs: { ...chat.briefs }, customName: chat.customName?.trim() || undefined };
         } else continue;
       } else if (item.kind === 'document') {
         const document = openFiles.find((entry) => entry.path === item.path);
@@ -1331,7 +1805,7 @@
       }));
       for (const { index, tab } of deferredTabs) tabs.splice(index, 0, tab);
       const workspace: Workspace = {
-        project, tabs, layout, tree, collapsedZones: collapsed, focusedGroup: focus,
+        project, tabs, layout, tree, chatRoles, collapsedZones: collapsed, focusedGroup: focus,
         selectedIndexes: Object.fromEntries(Object.entries(selected).map(([id, tab]) => [id, tabs.indexOf(tab)])),
       };
       const index = workspaces.findIndex((entry) => entry.project === workspace.project);
@@ -1359,19 +1833,16 @@
       const group = tab.group ?? 0;
       try {
         if (tab.kind === 'document' && typeof tab.path === 'string') {
-          const text = await invoke<string>('read_file', { path: tab.path });
-          MonacoEditor ??= (await import('./MonacoEditor.svelte')).default;
-          if (tab.preview) MarkdownPreview ??= (await import('./MarkdownContent.svelte')).default;
-          openFiles.push({ path: tab.path, initialText: text, savedText: text, text, preview: tab.preview });
+          openFiles.push(await loadDocument(tab.path, tab.preview));
           addCanvasItem({ key: `document:${tab.path}`, kind: 'document', path: tab.path }, group);
         } else if (tab.kind === 'chat' && typeof tab.sessionId === 'string') {
           const saved = await invoke<SavedTranscript | null>('read_chat_history', {
             id: tab.sessionId, allowMissing: !!tab.providerId,
           });
           if (saved && saved[0].project !== listing?.project) throw new Error("This chat belongs to a different project.");
-          await createChat(saved ?? undefined, workspace.project, tab.providerId, group);
+          await createChat(saved ?? undefined, workspace.project, tab.providerId, group, tab.role, tab.briefs, tab.customName);
         } else if (tab.kind === 'new-chat' && typeof tab.providerId === 'string') {
-          await createChat(undefined, workspace.project, tab.providerId, group);
+          await createChat(undefined, workspace.project, tab.providerId, group, tab.role, tab.briefs, tab.customName);
         } else if (tab.kind === 'terminal') {
           const Panel = TerminalPanel ?? (await import('./TerminalPanel.svelte')).default;
           terminalAutoStart = false;
@@ -1390,7 +1861,17 @@
 
   }
 
-  async function openProject(savedProject?: string) {
+  let newWorkspaceDialog: HTMLDialogElement;
+  let newWorkspaceName = $state('');
+
+  function showNewWorkspace() {
+    if (busy) return;
+    newWorkspaceName = '';
+    error = '';
+    newWorkspaceDialog.showModal();
+  }
+
+  async function openProject(savedProject?: string, workspaceName?: string) {
     if (busy || newChatBusy || loadingTerminal) return;
     if (savedProject && listing?.project === savedProject) {
       closeWorkspacePicker();
@@ -1399,9 +1880,9 @@
     busy = true;
     error = '';
     try {
-      const selected = await invoke<string | null>('select_project', { savedProject });
-      if (!selected) return;
-      if (selected === listing?.project) {
+      let selected = workspaceName === undefined ? await invoke<string | null>('select_project', { savedProject }) : null;
+      if (workspaceName === undefined && !selected) return;
+      if (selected && selected === listing?.project) {
         closeWorkspacePicker();
         return;
       }
@@ -1409,6 +1890,11 @@
       const needsConfirmation = terminalPanel?.hasLiveSession() ||
         chats.some((chat) => chat.view?.needsWorkspaceSwitchConfirmation());
       if (needsConfirmation && !(await invoke<boolean>('confirm_workspace_switch'))) return;
+      if (workspaceName !== undefined) {
+        selected = await invoke<string | null>('create_workspace_folder', { name: workspaceName });
+        if (!selected) return;
+        newWorkspaceDialog.close();
+      }
       const result = await invoke<Listing>('open_project', { savedProject: selected });
       const previous = workspaces.find((entry) => entry.project === result.project);
       saveWorkspace();
@@ -1428,10 +1914,26 @@
       workspacePickerOpen = false;
       folders = {};
       projectRevision++;
+      navigationHistory = { entries: [], index: -1 };
+      filePositions.clear();
+      searchTabOpen = false;
+      sidebarView = 'explorer';
+      searchRunning = false;
+      searchResults = [];
+      searchError = '';
+      searchPartial = false;
+      projectQuery = '';
+      searchedQuery = '';
       workspaceLayout = previous ? { ...previous.layout } : readWorkspaceLayout();
       listing = result;
       await tick();
-      await restoreWorkspace(previous);
+      navigating = true;
+      try {
+        await restoreWorkspace(previous);
+      } finally {
+        navigating = false;
+      }
+      if (activeCanvasItem) rememberLocation(activeCanvasItem);
     } catch (reason) {
       error = String(reason);
     } finally {
@@ -1452,6 +1954,101 @@
       error = String(reason);
     } finally {
       busy = false;
+    }
+  }
+
+  let createEntryDialog: HTMLDialogElement;
+  let createEntryDirectory = $state(false);
+  let createEntryPath = $state('');
+  let createEntryError = $state('');
+  let creatingEntry = $state(false);
+
+  function openCreateEntry(directory: boolean) {
+    if (!listing || busy) return;
+    createEntryDirectory = directory;
+    createEntryPath = '';
+    createEntryError = '';
+    createEntryDialog.showModal();
+  }
+
+  async function submitCreateEntry(event: SubmitEvent) {
+    event.preventDefault();
+    if (!listing || busy || !createEntryPath.trim()) return;
+    const project = listing.project;
+    const path = createEntryPath.trim();
+    const directory = createEntryDirectory;
+    const parent = path.slice(0, Math.max(0, path.lastIndexOf('/')));
+    busy = true;
+    creatingEntry = true;
+    createEntryError = '';
+    error = '';
+    try {
+      await invoke('create_project_entry', { expectedProject: project, path, directory });
+    } catch (reason) {
+      createEntryError = String(reason);
+      busy = false;
+      return;
+    } finally {
+      creatingEntry = false;
+    }
+    createEntryDialog.close();
+    let refreshError = '';
+    try {
+      const result = await invoke<Listing>('list_project_folder', { directory: parent });
+      if (!parent) listing = result;
+      else folders['/' + parent] = { expanded: true, entries: result.entries, partial: result.partial };
+    } catch (reason) {
+      refreshError = 'The item was created, but Explorer could not refresh: ' + String(reason);
+    } finally {
+      busy = false;
+    }
+    if (!directory) await openFile(path);
+    if (refreshError) error = refreshError;
+  }
+
+  async function trashFile(path: string, parent: string, name: string) {
+    if (!listing || busy) return;
+    const root = listing.project;
+    const openFile = openFiles.find((entry) => entry.path === path);
+    const unsaved = !!openFile && openFile.text !== openFile.savedText;
+    let focusPath: string | undefined;
+    let moved = false;
+    busy = true;
+    error = '';
+    try {
+      moved = await invoke<boolean>('trash_project_file', { expectedProject: root, path, unsaved });
+      if (!moved) return;
+
+      const folder = parent ? folders['/' + parent] : listing;
+      if (folder?.entries) {
+        const index = folder.entries.findIndex((entry) => entry.name === name);
+        folder.entries = folder.entries.filter((entry) => entry.name !== name);
+        const neighbor = folder.entries[index] ?? folder.entries.at(-1);
+        focusPath = neighbor ? (parent ? parent + '/' : '') + neighbor.name : parent;
+      }
+      const currentIndex = navigationHistory.index;
+      navigationHistory = {
+        entries: navigationHistory.entries.filter((entry) => entry.key !== `document:${path}`),
+        index: currentIndex - navigationHistory.entries.slice(0, currentIndex + 1)
+          .filter((entry) => entry.key === `document:${path}`).length,
+      };
+      filePositions.delete(path);
+      deferredTabs = deferredTabs.filter(({ tab }) => tab.kind !== 'document' || tab.path !== path);
+      if (searchRunning) trashedDuringSearch.add(path);
+      searchResults = searchResults.filter((result) => result.kind !== 'file' || result.path !== path);
+      openFiles = openFiles.filter((entry) => entry.path !== path);
+      removeCanvasItem(`document:${path}`);
+    } catch (reason) {
+      error = String(reason);
+    } finally {
+      busy = false;
+      await tick();
+      if (!moved) {
+        document.getElementById('explorer-trash-' + path)?.focus();
+      } else {
+        const neighbor = focusPath && document.getElementById('explorer-entry-' + focusPath);
+        (neighbor || document.getElementById('sidebar-tab-explorer'))?.focus();
+      }
     }
   }
 
@@ -1482,11 +2079,12 @@
       {@const folder = folders['/' + path]}
       <li>
         {#if entry.directory}
-          <button class="entry" disabled={busy} aria-expanded={folder?.expanded ?? false}
-            onclick={() => toggleFolder(path)}>
+          <button class="entry" id={'explorer-entry-' + path} title={entry.name}
+            disabled={busy} aria-expanded={folder?.expanded ?? false} onclick={() => toggleFolder(path)}>
             <span class="entry-icon" aria-hidden="true">
               {#if folder?.expanded}<FolderOpen size={16} />{:else}<FolderClosed size={16} />{/if}
-            </span>{entry.name}
+            </span>
+            <span class="entry-name">{entry.name}</span>
           </button>
           {#if folder?.expanded}
             <div class="children">
@@ -1506,10 +2104,18 @@
           {/if}
         {:else}
           {@const Icon = fileIcon(entry.name)}
-          <button class="entry" disabled={busy} aria-current={file?.path === path ? 'true' : undefined}
-            onclick={() => openFile(path)}>
-            <span class="entry-icon" aria-hidden="true"><Icon size={16} /></span>{entry.name}
-          </button>
+          <div class="file-entry">
+            <button type="button" class="icon-button file-trash" id={'explorer-trash-' + path}
+              title="Move to Trash" aria-label={'Move ' + entry.name + ' to Trash'}
+              disabled={busy} onclick={() => trashFile(path, parent, entry.name)}>
+              <Trash2 size={14} aria-hidden="true" />
+            </button>
+            <button class="entry" id={'explorer-entry-' + path} title={entry.name} disabled={busy}
+              aria-current={file?.path === path ? 'true' : undefined} onclick={() => openFile(path)}>
+              <span class="entry-icon" aria-hidden="true"><Icon size={16} /></span>
+              <span class="entry-name">{entry.name}</span>
+            </button>
+          </div>
         {/if}
       </li>
     {/each}
@@ -1536,7 +2142,7 @@
           workspacePickerOpen = true;
           await tick();
           document.getElementById('workspace-picker-back')?.focus();
-        }}>Workspaces…</button>
+        }}>Recent Projects…</button>
       </div>
     </details>
     <details name="application-menu" bind:open={viewMenuOpen} onfocusout={(event) => {
@@ -1567,11 +2173,19 @@
       </div>
     </details>
   </nav>
-  <div class="toolbar" role="group" aria-label="Workspace commands">
+  <div class="toolbar" role="group" aria-label="Project commands">
     <button class="icon-button" aria-label={explorerVisible ? 'Hide Explorer' : 'Show Explorer'}
       aria-pressed={explorerVisible} title={explorerVisible ? 'Hide Explorer' : 'Show Explorer'}
       onclick={toggleExplorer}>
       <PanelLeft size={16} aria-hidden="true" />
+    </button>
+    <button class="icon-button" type="button" aria-label="Navigate Back" title={'Navigate Back (' + modifier + '+−)'}
+      disabled={busy || navigating || !canGoBack} onclick={() => navigateHistory(-1)}><ArrowLeft size={16} aria-hidden="true" /></button>
+    <button class="icon-button" type="button" aria-label="Navigate Forward" title={'Navigate Forward (' + modifier + '+Shift+−)'}
+      disabled={busy || navigating || !canGoForward} onclick={() => navigateHistory(1)}><ArrowRight size={16} aria-hidden="true" /></button>
+    <button class="icon-button" type="button" aria-label="Search Project" title="Search Project"
+      disabled={!listing || busy} onclick={openProjectSearch}>
+      <Search size={16} aria-hidden="true" />
     </button>
     {#each commands as command (command.id)}
       {@const Icon = command.icon}
@@ -1633,8 +2247,9 @@
               <p>No saved chats for this project.</p>
             {/if}
             {#each chatHistory as entry (entry.id)}
+              {@const preferences = workspaces.find((workspace) => workspace.project === listing?.project)?.chatRoles?.[entry.id]}
               <button title={entry.preview} disabled={chatHistoryBusy} onclick={() => openSavedChat(entry.id)}>
-                <strong>{entry.name}</strong><span class="history-preview">{entry.preview}</span>
+                <strong>{chatTitle(entry.name, preferences?.role, preferences?.customName)}</strong><span class="history-preview">{entry.preview}</span>
               </button>
             {/each}
           {/if}
@@ -1647,15 +2262,15 @@
 {#if error}<p class="workspace-error" role="alert">{error}</p>{/if}
 {#if deferredTabs.length && !busy}
   <details class="workspace-restore-issues">
-    <summary>{deferredTabs.length} workspace {deferredTabs.length === 1 ? 'tab could' : 'tabs could'} not reopen</summary>
-    <p>The IDE will retry these tabs the next time you open the workspace.</p>
+    <summary>{deferredTabs.length} project {deferredTabs.length === 1 ? 'tab could' : 'tabs could'} not reopen</summary>
+    <p>The IDE will retry these tabs the next time you open the project.</p>
     <ul>
       {#each deferredTabs as { index, tab, reason } (index)}
         {@const name = tab.kind === 'document' ? tab.path :
           tab.kind === 'chat' ? 'Chat ' + tab.sessionId :
           tab.kind === 'new-chat' ? 'New chat (' + tab.providerId + ')' : 'Terminal'}
         <li><span><strong>{name}</strong> {reason}</span>
-          <button aria-label={'Remove ' + name + ' from workspace'} onclick={() => {
+          <button aria-label={'Remove ' + name + ' from project layout'} onclick={() => {
             deferredTabs = deferredTabs.filter((entry) => entry.index !== index);
             saveWorkspace();
           }}>Remove</button>
@@ -1721,19 +2336,19 @@
                     {chat.pending}
                   </span>{/if}
                 </button>
-                {#if item.kind === 'document' && document && /\.(md|markdown)$/i.test(item.path)}
+                {#if item.kind === 'document' && document && !document.raw && /\.(md|markdown|svg)$/i.test(item.path)}
                   <button class="canvas-tab-preview" disabled={loadingPreview}
                     aria-label={(document.preview ? 'Show Code for ' : 'Show Preview for ') + item.path}
                     title={document.preview ? 'Show Code' : 'Show Preview'}
-                    onclick={() => toggleMarkdownPreview(item.path)}>
+                    onclick={() => toggleFilePreview(item.path)}>
                     {#if document.preview}<Code size={14} aria-hidden="true" />{:else}<Eye size={14} aria-hidden="true" />{/if}
                   </button>
                 {/if}
                 <button class="canvas-tab-close"
-                  aria-label={item.kind === 'document' || (chat && isUnusedChat(chat)) ? 'Close ' + label : 'Hide ' + label + ' view'}
+                  aria-label={item.kind === 'document' || (chat && !chat.sessionId) ? 'Close ' + label : 'Hide ' + label + ' view'}
                   title={item.kind === 'document' ? 'Close document'
                     : item.kind === 'terminal' ? 'Hide Terminal; its process continues'
-                    : chat && isUnusedChat(chat) ? 'Close unused chat' : 'Hide chat view'}
+                    : chat && !chat.sessionId ? 'Close unstarted chat' : 'Hide chat view'}
                   disabled={item.kind === 'document' && closingPaths.has(item.path)}
                   onclick={() => closeCanvasItem(item.key)}>
                   <X size={13} aria-hidden="true" />
@@ -1777,8 +2392,45 @@
     bind:ratio={workspaceLayout.explorerRatio} firstVisible={explorerVisible} secondVisible={true}
     onResizeEnd={persistWorkspaceLayout}>
     {#snippet first()}
-      <aside aria-labelledby="explorer" aria-busy={busy} hidden={!explorerVisible}>
-    <h2 id="explorer">Explorer</h2>
+      <aside aria-label="Project sidebar" aria-busy={busy} hidden={!explorerVisible}>
+    {#if searchTabOpen}
+    <div class="sidebar-content" role="tabpanel" id="sidebar-panel-search" aria-labelledby="sidebar-tab-search"
+      hidden={sidebarView !== 'search'} tabindex="0">
+      <form class="project-search" onsubmit={runProjectSearch}>
+        <label>Search project
+          <input type="search" bind:this={projectSearchInput} bind:value={projectQuery} maxlength="250" />
+        </label>
+        <label><input type="checkbox" bind:checked={includeChats} /> Include open chats</label>
+        <label><input type="checkbox" bind:checked={includeTerminal} /> Include terminal scrollback</label>
+        <button type="submit" disabled={searchRunning || busy || !projectQuery.trim()}>Search</button>
+      </form>
+      {#if searchError}<p role="alert">{searchError}</p>{/if}
+      {#if searchRunning}
+        <p role="status">Searching…</p>
+      {:else if searchedQuery}
+        <p role="status">{searchResults.length} matches for “{searchedQuery}”{searchPartial ? ' · Partial results' : ''}</p>
+      {/if}
+      <ul class="search-results">
+        {#each searchResults as result}
+          <li>
+            <button type="button" class="entry" disabled={busy} onclick={() => openSearchResult(result)}>
+              <strong>{result.kind === 'file' ? `${result.path}:${result.line}` : result.kind === 'chat' ? result.name : 'Terminal'}</strong>
+              <span>{result.preview}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    </div>
+    {/if}
+    <div class="sidebar-content" role="tabpanel" id="sidebar-panel-explorer" aria-labelledby="sidebar-tab-explorer"
+      hidden={sidebarView !== 'explorer'} tabindex="0">
+    <div class="explorer-heading">
+      <h2 id="explorer">Explorer</h2>
+      <button class="icon-button" type="button" aria-label="New File" title="New File"
+        disabled={!listing || busy} onclick={() => openCreateEntry(false)}><FilePlus size={16} aria-hidden="true" /></button>
+      <button class="icon-button" type="button" aria-label="New Folder" title="New Folder"
+        disabled={!listing || busy} onclick={() => openCreateEntry(true)}><FolderPlus size={16} aria-hidden="true" /></button>
+    </div>
     {#if listing}
       <p class="project" title={listing.project}>{listing.project.split(/[\\/]/).filter(Boolean).at(-1) ?? listing.project}</p>
       {#if listing.entries.length}
@@ -1790,10 +2442,37 @@
     {:else}
       <p>Open a local folder to browse its files.</p>
     {/if}
+    </div>
+    <div class="sidebar-tabs">
+      <div class="sidebar-tablist" role="tablist" aria-label="Sidebar views">
+        <button type="button" class="sidebar-tab" id="sidebar-tab-explorer" role="tab"
+          aria-selected={sidebarView === 'explorer'} aria-controls="sidebar-panel-explorer"
+          tabindex={sidebarView === 'explorer' ? 0 : -1}
+          onkeydown={handleSidebarTabKey} onclick={(event) => {
+            sidebarView = 'explorer';
+            event.currentTarget.focus();
+          }}>Explorer</button>
+        {#if searchTabOpen}
+          <button type="button" class="sidebar-tab" id="sidebar-tab-search" role="tab"
+            aria-selected={sidebarView === 'search'} aria-controls="sidebar-panel-search"
+            tabindex={sidebarView === 'search' ? 0 : -1}
+            onkeydown={handleSidebarTabKey} onclick={(event) => {
+            sidebarView = 'search';
+            event.currentTarget.focus();
+          }}>Search</button>
+        {/if}
+      </div>
+      {#if searchTabOpen}
+        <button type="button" class="sidebar-tab-close" class:active={sidebarView === 'search'}
+          title="Close Search" aria-label="Close Search" onclick={closeProjectSearch}>
+          <X size={14} aria-hidden="true" />
+        </button>
+      {/if}
+    </div>
       </aside>
     {/snippet}
     {#snippet second()}
-      <section class="canvas" id="workspace-canvas" aria-label="Workspace canvas" tabindex="-1">
+      <section class="canvas" id="workspace-canvas" aria-label="Project canvas" tabindex="-1">
         {#if showWorkspacePicker}
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape returns from any focused picker control.) -->
           <section class="workspace-picker" aria-labelledby="workspaces-heading" onkeydown={(event) => {
@@ -1802,10 +2481,11 @@
               closeWorkspacePicker();
             }
           }}>
-            <h2 id="workspaces-heading">Workspaces</h2>
+            <h2 id="workspaces-heading">Recent Projects</h2>
             {#if listing}
               <button id="workspace-picker-back" disabled={busy} onclick={closeWorkspacePicker}>Back to Project</button>
             {/if}
+            <button class="workspace-open" disabled={busy} onclick={showNewWorkspace}><FolderPlus size={16} aria-hidden="true" /> New Project Folder…</button>
             <button class="workspace-open" disabled={busy} onclick={() => openProject()}><FolderOpen size={16} aria-hidden="true" /> Open Project…</button>
             {#if workspaces.length}
               <ul>
@@ -1816,7 +2496,7 @@
                   </button>
                   {#if workspace.project !== listing?.project}
                     <button disabled={busy} onclick={() => forgetWorkspace(workspace.project)}
-                      aria-label={'Forget workspace ' + workspace.project}>Forget</button>
+                      aria-label={'Forget project ' + workspace.project}>Forget</button>
                   {/if}</li>
                 {/each}
               </ul>
@@ -1850,13 +2530,23 @@
                   aria-labelledby={'canvas-tab-' + key} hidden={!canvasItemVisible(key)}
                   style={placement}
                   onfocusin={() => focusCanvasView(key)}>
-                  {#if MonacoEditor}
+                  {#if document.media?.kind === 'image'}
+                    <ImagePreview source={document.media.source} name={document.path} bind:zoom={document.imageZoom} />
+                  {:else if document.media?.kind === 'pdf' && PdfPreview}
+                    <PdfPreview data={document.media.data} name={document.path} />
+                  {:else if MonacoEditor}
                     <div class="source-view" hidden={!!document.preview}>
-                      <MonacoEditor path={document.path} initialText={document.initialText} readOnly={busy} {theme}
+                      {#if document.raw}<div class="raw-file-label">Raw file text · Read-only</div>{/if}
+                      <MonacoEditor path={document.path} initialText={document.initialText} readOnly={busy || !!document.raw} visible={canvasItemVisible(key) && !document.preview} {theme}
+                        navigation={document.navigation} onPosition={(position) => filePositions.set(document.path, position)}
+                        onJump={(from, to) => rememberFileJump(document.path, from, to)}
                         onChange={(_, text) => { document.text = text; }} />
                     </div>
                   {/if}
-                  {#if document.preview && MarkdownPreview}
+                  {#if document.preview && /\.svg$/i.test(document.path)}
+                    <ImagePreview source={'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(document.text)}
+                      name={document.path} bind:zoom={document.imageZoom} />
+                  {:else if document.preview && MarkdownPreview}
                     <!-- svelte-ignore a11y_no_noninteractive_tabindex (Make the scrollable preview keyboard-focusable.) -->
                     <section class="markdown-preview" aria-label="Markdown preview" tabindex="0"
                       use:restorePreviewScroll={document} onscroll={(event) => { document.previewScroll = event.currentTarget.scrollTop; }}>
@@ -1884,9 +2574,9 @@
                   onfocusin={() => focusCanvasView(key)}>
                   {#if AgentChatComponent}
                     <AgentChatComponent bind:this={chat.view} project={listing?.project ?? null} projectBusy={busy}
-                      {providers} {timeout} saved={chat.saved} onSettings={openSettings}
+                      {providers} {timeout} saved={chat.saved} displayName={chatDisplayName(chat)} bind:customName={chat.customName} bind:role={chat.role} bind:briefs={chat.briefs} onSettings={openSettings}
                       onStartRequest={() => openNewChatDialog(chat.id)}
-                      onEnd={() => void endChat(chat.id)}
+                      onEnd={() => void endChat(chat.id)} onReview={() => openReview(chat)} reviewLabel={reviewButtonLabel(chat)}
                       visible={canvasItemVisible(key)}
                       onState={(state) => {
                         chat.name = state.name;
@@ -1927,20 +2617,113 @@
   </DockSplit>
 </main>
 
+<dialog class="new-chat-dialog" bind:this={newWorkspaceDialog} aria-label="New Project Folder"
+  oncancel={(event) => { if (busy) event.preventDefault(); }}>
+  <DialogTitlebar title="New Project Folder" onClose={() => { if (!busy) newWorkspaceDialog.close(); }} />
+  <form class="new-chat-form" onsubmit={(event) => {
+    event.preventDefault();
+    if (newWorkspaceName.trim()) void openProject(undefined, newWorkspaceName.trim());
+  }}>
+    <div class="dialog-content new-chat-content">
+      <label for="new-workspace-name">Folder name</label>
+      <input id="new-workspace-name" bind:value={newWorkspaceName} required disabled={busy} />
+      {#if error}<p role="alert">{error}</p>{/if}
+    </div>
+    <div class="dialog-footer">
+      <button type="submit" class="dialog-primary" disabled={busy || !newWorkspaceName.trim()}>Choose Location…</button>
+      <button type="button" disabled={busy} onclick={() => newWorkspaceDialog.close()}>Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="new-chat-dialog" bind:this={createEntryDialog} aria-label={createEntryDirectory ? 'New Folder' : 'New File'}
+  oncancel={(event) => { if (creatingEntry) event.preventDefault(); }}>
+  <DialogTitlebar title={createEntryDirectory ? 'New Folder' : 'New File'} onClose={() => {
+    if (!creatingEntry) createEntryDialog.close();
+  }} />
+  <form class="new-chat-form" onsubmit={submitCreateEntry}>
+    <div class="dialog-content new-chat-content">
+      <label for="new-entry-path">Project-relative path</label>
+      <input id="new-entry-path" bind:value={createEntryPath} required disabled={creatingEntry}
+        placeholder={createEntryDirectory ? 'docs/notes' : 'docs/notes.md'} />
+      {#if createEntryError}<p role="alert">{createEntryError}</p>{/if}
+    </div>
+    <div class="dialog-footer">
+      <button type="submit" class="dialog-primary" disabled={creatingEntry || !createEntryPath.trim()}>Create</button>
+      <button type="button" disabled={creatingEntry} onclick={() => createEntryDialog.close()}>Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="compare-dialog" bind:this={reviewDialog} aria-label="Request Review">
+  <DialogTitlebar title="Request Review" onClose={() => reviewDialog.close()} />
+  <form onsubmit={requestReview}>
+    <div class="dialog-content compare-content">
+      {#if reviewOrigin}<p>Coder: {reviewOrigin.name}</p>{/if}
+      {#if reviewRun}
+        <ul aria-live="polite">
+          {#each reviewRun.replies as reply}
+            <li><strong>{reply.name}</strong> · {reply.status === 'Reviewing' && chats.some((chat) =>
+              chat.sessionId === reply.sessionId && chat.pending) ? 'Awaiting approval' : reply.status}
+              {#if canRetryReviewReply(reply)}
+                <button type="button" title="Resend the review request to this reviewer" onclick={() => retryReviewReply(reply)}>Retry {reply.name}</button>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+        {#if !reviewPending}
+          <label>Feedback packet
+            <textarea rows="7" bind:value={reviewRun.packet} disabled={!!reviewRun.feedbackStatus}></textarea>
+          </label>
+          {#if reviewRun.feedbackStatus}<p role="status">{reviewRun.feedbackStatus}</p>{/if}
+          <button type="button" disabled={!!reviewRun.feedbackStatus || !reviewRun.packet.trim() ||
+            reviewCoder?.view?.compareAvailability() !== 'Ready'} onclick={sendReviewFeedback}>Send Feedback to Coder</button>
+        {/if}
+      {/if}
+      {#if !reviewPending && reviewRun?.feedbackStatus !== 'Sending'}
+        <label>Change synopsis
+          <textarea rows="4" bind:value={reviewSynopsis}></textarea>
+        </label>
+        <fieldset>
+          <legend>Open Reviewer chats</legend>
+          {#if reviewCandidates.length}
+            <label><input type="checkbox" checked={reviewCandidates.every((chat) => reviewSelection.includes(chat.id))}
+              onchange={(event) => { reviewSelection = event.currentTarget.checked ? reviewCandidates.map((chat) => chat.id) : []; }} />
+              Select all reviewers
+            </label>
+          {/if}
+          {#each reviewCandidates as chat (chat.id)}
+            <label><input type="checkbox" value={chat.id} bind:group={reviewSelection} />
+              {chatDisplayName(chat)} · {chat.readiness ?? 'Disconnected'}</label>
+          {:else}
+            <p>Open a chat and assign it the Reviewer role.</p>
+          {/each}
+        </fieldset>
+        <p>Each reviewer receives its role brief and the synopsis. Reviewers retain their tool permissions and may modify this project.</p>
+        {#if reviewRun && reviewRun.feedbackStatus !== 'Sent'}
+          <label><input type="checkbox" bind:checked={replaceReview} /> Replace the previous review and its feedback packet</label>
+        {/if}
+      {/if}
+    </div>
+    <div class="dialog-footer compare-actions">
+      <button type="submit" class="dialog-primary" disabled={reviewPending || reviewRun?.feedbackStatus === 'Sending' ||
+        (!!reviewRun && reviewRun.feedbackStatus !== 'Sent' && !replaceReview) ||
+        !reviewSynopsis.trim() || !reviewCandidates.some((chat) => reviewSelection.includes(chat.id))}>
+        {reviewRun ? 'Start New Review' : 'Send Review Request'}
+      </button>
+      <button type="button" onclick={() => reviewDialog.close()}>Close</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog class="compare-dialog" bind:this={compareDialog} aria-labelledby="compare-title">
-  <div class="dialog-titlebar">
-    <h2 id="compare-title">Compare</h2>
-    <button class="dialog-close" type="button" aria-label="Close Compare"
-      title="Close Compare" onclick={() => compareDialog.close()}>
-      <X size={16} aria-hidden="true" />
-    </button>
-  </div>
+  <DialogTitlebar title="Compare" titleId="compare-title" onClose={() => compareDialog.close()} />
   <form onsubmit={(event) => { event.preventDefault(); void sendCompare(); }}>
     <div class="dialog-content compare-content">
       <p>Selected agents use their existing permissions and may modify this project.</p>
       {#if compareProject === listing?.project}
         <label>Prompt
-          <textarea rows="4" bind:value={comparePrompt} disabled={compareRunning} onkeydown={handleCompareEnter}></textarea>
+          <textarea rows="4" spellcheck={true} autocorrect="off" bind:value={comparePrompt} disabled={compareRunning} onkeydown={handleCompareEnter}></textarea>
         </label>
         <fieldset disabled={compareRunning}>
           <legend>Open chats · {compareRecipients.length} selected</legend>
@@ -1984,26 +2767,31 @@
 
 <dialog bind:this={newChatDialog} class="new-chat-dialog" aria-labelledby="new-chat-title"
   oncancel={(event) => { if (newChatBusy) event.preventDefault(); }} onclose={newChatDialogClosed}>
+  <DialogTitlebar title={newChatStartChatId === null ? 'New Chat' : 'Start Chat'}
+    titleId="new-chat-title" disabled={newChatBusy} onClose={closeNewChatDialog} />
   <form class="new-chat-form" onsubmit={startChatFromDialog}>
-    <h2 id="new-chat-title">{newChatStartChatId === null ? 'New Chat' : 'Start Chat'}</h2>
-    {#if newChatError}<p class="error" role="alert">{newChatError}</p>{/if}
-    {#if providerError}<p class="error" role="alert">{providerError}</p>{/if}
-    {#if providers.length}
-      <label for="new-chat-provider">Provider</label>
-      <select id="new-chat-provider" bind:value={newChatProviderId} disabled={newChatBusy}>
-        {#each providers as provider (provider.id)}
-          <option value={provider.id}>{provider.name}</option>
-        {/each}
-      </select>
-    {:else}
-      <p>No providers are configured yet.</p>
-      <button type="button" disabled={newChatBusy} onclick={configureProvidersFromNewChat}>
-        Configure Providers…
-      </button>
-    {/if}
-    <div class="new-chat-actions">
+    <div class="dialog-content new-chat-content">
+      {#if newChatError}<p class="error" role="alert">{newChatError}</p>{/if}
+      {#if providerError}<p class="error" role="alert">{providerError}</p>{/if}
+      {#if providers.length}
+        <label for="new-chat-provider">Provider</label>
+        <select id="new-chat-provider" bind:value={newChatProviderId} disabled={newChatBusy}>
+          {#each providers as provider (provider.id)}
+            <option value={provider.id}>{provider.name}</option>
+          {/each}
+        </select>
+      {:else}
+        <p>No providers are configured yet.</p>
+        <button type="button" disabled={newChatBusy} onclick={configureProvidersFromNewChat}>
+          Configure Providers…
+        </button>
+      {/if}
+      <ChatRoleFields bind:customName={newChatName} bind:role={newChatRole} bind:briefs={newChatBriefs} disabled={newChatBusy} />
+      <p>Agent and model choices appear in Chat Settings after the provider connects.</p>
+    </div>
+    <div class="dialog-footer">
       <button type="button" disabled={newChatBusy} onclick={closeNewChatDialog}>Cancel</button>
-      <button type="submit"
+      <button class="dialog-primary" type="submit"
         disabled={!newChatProviderAvailable || newChatBusy || !listing || busy}>
         {newChatBusy ? 'Starting…' : 'Start'}
       </button>
@@ -2013,13 +2801,8 @@
 
 <dialog bind:this={settingsDialog} class="settings-dialog" aria-labelledby="settings-title"
   oncancel={cancelSettingsClose} onclose={settingsClosed}>
-  <div class="dialog-titlebar">
-    <h2 id="settings-title">Settings</h2>
-    <button class="dialog-close" type="button" aria-label="Close Settings"
-      title="Close Settings" disabled={settingsSaving || extensionTesting} onclick={closeSettings}>
-      <X size={16} aria-hidden="true" />
-    </button>
-  </div>
+  <DialogTitlebar title="Settings" titleId="settings-title"
+    disabled={settingsSaving || extensionTesting} onClose={closeSettings} />
   <div class="dialog-content">
     <div class="setting-row">
       <label for="appearance">Appearance</label>
@@ -2046,6 +2829,10 @@
 </dialog>
 
 <style>
+  .explorer-heading { display: flex; align-items: center; gap: var(--control-gap); }
+  .explorer-heading h2 { flex: 1; }
+  #new-entry-path { box-sizing: border-box; width: 100%; font: inherit; }
+
   .compare-dialog { height: min(32rem, 85vh); }
   .compare-dialog form { display: flex; flex: 1; flex-direction: column; min-height: 0; }
   .compare-content { display: flex; flex-direction: column; gap: .75rem; }
@@ -2077,34 +2864,20 @@
   dialog[open] { display: flex; flex-direction: column; }
   dialog::backdrop { background: rgb(0 0 0 / 45%); }
   .settings-dialog { height: min(40rem, 85vh); }
-  .new-chat-dialog { width: min(28rem, calc(100% - 2rem)); }
-  .new-chat-form { display: flex; flex-direction: column; gap: .75rem; padding: 1rem; }
-  .new-chat-form h2 { margin: 0; }
+  .new-chat-dialog { width: min(28rem, calc(100% - 2rem)); height: min(30rem, 85vh); }
+  .new-chat-form { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+  .new-chat-content { display: flex; flex-direction: column; gap: .75rem; }
+  .new-chat-content p { margin: 0; }
   .new-chat-form select { box-sizing: border-box; width: 100%; }
-  .new-chat-actions { display: flex; justify-content: flex-end; gap: .5rem; }
-  .dialog-titlebar, .dialog-footer {
+  .dialog-footer {
     display: flex;
     flex: none;
     align-items: center;
     padding: .5rem .75rem;
     background: var(--surface-chrome);
   }
-  .dialog-titlebar { justify-content: space-between; border-bottom: 1px solid var(--border); }
   .dialog-footer { justify-content: flex-end; gap: .5rem; border-top: 1px solid var(--border); }
   .dialog-content { flex: 1; min-height: 0; overflow-y: auto; padding: .75rem; }
-  .dialog-close {
-    display: grid;
-    place-items: center;
-    flex: none;
-    box-sizing: border-box;
-    width: var(--toolbar-control-size);
-    height: var(--toolbar-control-size);
-    padding: 0;
-    border: 0;
-    border-radius: var(--control-radius);
-    background: transparent;
-  }
-  .dialog-close:hover:not(:disabled) { background: var(--hover); }
   .setting-row {
     display: flex;
     align-items: center;
@@ -2165,13 +2938,63 @@
   .icon-button:disabled { opacity: .32; cursor: not-allowed; }
   main { position: relative; flex: 1; min-height: 0; display: flex; }
   aside {
+    display: flex;
     flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
     width: 100%;
     box-sizing: border-box;
-    overflow: auto;
-    padding: .9rem;
+    overflow: hidden;
     background: var(--surface-panel);
   }
+  aside[hidden] { display: none; }
+  .sidebar-content {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: .9rem;
+  }
+  .sidebar-content[hidden] { display: none; }
+  .sidebar-content:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .sidebar-tabs {
+    display: flex;
+    flex: none;
+    min-width: 0;
+    height: 33px;
+    box-sizing: border-box;
+    overflow-x: auto;
+    background: var(--surface-chrome);
+    border-top: 1px solid var(--border);
+  }
+  .sidebar-tablist { display: flex; flex: none; }
+  .sidebar-tab {
+    padding: 4px 12px;
+    border: 0;
+    border-inline-end: 1px solid var(--border);
+    background: transparent;
+  }
+  .sidebar-tab[aria-selected="true"] { background: var(--surface-panel); box-shadow: inset 0 2px var(--accent); }
+  #sidebar-tab-search { border-inline-end: 0; }
+  .sidebar-tab:hover:not([aria-selected="true"]) { background: var(--hover); }
+  .sidebar-tab:focus-visible, .sidebar-tab-close:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .sidebar-tab-close {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 26px;
+    padding: 0;
+    border: 0;
+    border-inline-end: 1px solid var(--border);
+    background: transparent;
+  }
+  .sidebar-tab-close.active { background: var(--surface-panel); box-shadow: inset 0 2px var(--accent); }
+  .sidebar-tab-close:hover { background: var(--hover); }
+  .project-search { display: grid; gap: .4rem; }
+  .project-search input[type="search"] { display: block; width: 100%; box-sizing: border-box; font: inherit; color: var(--text); background: var(--surface-editor); border: 1px solid var(--border); }
+  .project-search button { justify-self: start; }
+  .search-results .entry { display: grid; gap: .15rem; padding: .35rem .15rem; border-bottom: 1px solid var(--border); }
+  .search-results span { color: var(--text-secondary); }
   .project { margin: .8rem 0 .25rem; font-weight: 600; overflow-wrap: anywhere; }
   .entry { border: 0; background: transparent; overflow-wrap: anywhere; }
   ul { list-style: none; padding: 0; margin: 0; }
@@ -2189,6 +3012,13 @@
   }
   button.entry:hover:not(:disabled) { background: var(--hover); border-radius: .25rem; }
   .entry-icon { display: flex; flex: none; color: var(--text-secondary); }
+  .entry-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file-entry { display: flex; align-items: center; }
+  .file-entry .entry { flex: 1; min-width: 0; }
+  .file-entry .file-trash { flex: none; width: var(--tree-row-height); height: var(--tree-row-height); }
+  @media (hover: hover) {
+    .file-entry:not(:hover):not(:focus-within) .file-trash { opacity: 0; }
+  }
   .entry[aria-expanded="true"] .entry-icon { color: var(--accent); }
   .entry[aria-current] { background: var(--selection); border-radius: .25rem; }
   .agent-toggle { position: relative; }
@@ -2351,6 +3181,7 @@
      background: var(--surface-editor);
   }
   .source-view:not([hidden]) { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+  .raw-file-label { padding: .35rem .65rem; color: var(--text-secondary); border-bottom: 1px solid var(--border); }
   .markdown-preview { flex: 1; min-height: 0; overflow: auto; padding: 1rem; }
   .dirty { color: var(--accent); font-weight: 700; }
   p { color: var(--text-secondary); }

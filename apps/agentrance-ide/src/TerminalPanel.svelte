@@ -9,6 +9,7 @@
   import { Terminal, type ITheme } from '@xterm/xterm';
   import { onMount, untrack } from 'svelte';
   import '@xterm/xterm/css/xterm.css';
+  import { literalMatches, matchPreview } from './search';
   import type { Theme } from './theme';
 
   const palettes: Record<Theme, ITheme> = {
@@ -180,6 +181,26 @@
     } finally {
       starting = false;
     }
+  }
+
+  export function searchScrollback(query: string, limit: number) {
+    const results: { row: number; text: string; preview: string }[] = [];
+    const buffer = view?.buffer.active;
+    if (!buffer || limit <= 0) return results;
+    for (let row = 0; row < buffer.length && results.length < limit; row++) {
+      const text = buffer.getLine(row)?.translateToString(true);
+      if (!text) continue;
+      const match = literalMatches(text, query).next().value;
+      if (match) results.push({ row, text, preview: matchPreview(text, match.index) });
+    }
+    return results;
+  }
+
+  export function revealScrollback(row: number, expected: string) {
+    if (!view || view.buffer.active.getLine(row)?.translateToString(true) !== expected) return false;
+    view.scrollToLine(row);
+    view.focus();
+    return true;
   }
 
   export function hasLiveSession(): boolean {

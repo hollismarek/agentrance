@@ -2,12 +2,15 @@
 
 mod chat;
 mod chat_history;
+mod clipboard;
 mod file;
+mod file_preview;
 mod extensions;
 mod project;
+mod search;
 mod terminal;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 fn main() {
     let mut context = tauri::generate_context!();
@@ -26,6 +29,7 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(project::OpenProject::default())
         .manage(chat::Chat::default())
         .manage(terminal::ProjectTerminal::default())
@@ -37,10 +41,14 @@ fn main() {
             extensions::add_extension,
             extensions::update_extension,
             project::select_project,
+            project::create_workspace_folder,
             project::open_project,
             project::forget_saved_project,
             project::confirm_workspace_switch,
             project::list_project_folder,
+            search::search_project,
+            file::create_project_entry,
+            file::trash_project_file,
             file::read_file,
             file::save_file,
             file::confirm_unsaved_files,
@@ -53,9 +61,12 @@ fn main() {
             chat::save_ide_providers,
             chat::discover_ide_providers,
             chat::open_chat,
+            agentrance_desktop::badge::set_pending_approval_badge,
             chat_history::list_chat_history,
             chat_history::read_chat_history,
+            chat_history::read_chat_reply,
             chat::prompt_chat,
+            clipboard::copy_text,
             chat_history::set_chat_bookmark,
             chat::set_chat_selection,
             chat::chat_process_memory,
@@ -69,12 +80,25 @@ fn main() {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             app.manage(chat_history::ChatHistory::open(&data_dir.join("chat-history.sqlite3"))?);
+            agentrance_desktop::enable_notification_activation(
+                app.handle(),
+                "Open Agentrance IDE",
+                |app, target| {
+                    if let Some(id) = target {
+                        let _ = app.emit_to("main", "chat-notification-activated", id);
+                    }
+                },
+            )?;
+            agentrance_desktop::enable_spellcheck(app.handle())?;
             Ok(())
         })
         .build(context)
         .expect("failed to build Agentrance IDE")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = agentrance_desktop::badge::set_pending_approval_badge(window, 0);
+                }
                 app.state::<extensions::WorkerProbe>().cancel();
                 app.state::<terminal::ProjectTerminal>().stop(None);
                 let history = app.state::<chat_history::ChatHistory>();

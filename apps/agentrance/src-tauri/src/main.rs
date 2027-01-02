@@ -2,7 +2,7 @@
 
 mod platform;
 use agentrance_acp::discovery;
-mod attachments;
+use agentrance_acp::attachments;
 mod channel;
 use agentrance_acp::settings;
 mod workspace;
@@ -52,7 +52,7 @@ fn enable_workspace_recovery_guard(app: tauri::AppHandle) {
 fn finish_app_exit(app: tauri::AppHandle) {
     app.state::<AppState>().recovery_guard.store(false, std::sync::atomic::Ordering::SeqCst);
     if let Some(window) = app.get_webview_window("main") {
-        let _ = desktop_attention::set_pending_approval_badge(window, 0);
+        let _ = agentrance_desktop::badge::set_pending_approval_badge(window, 0);
     }
     app.exit(0);
 }
@@ -785,9 +785,6 @@ fn main() {
             }
         })
         .setup(|app| {
-            #[cfg(target_os = "linux")]
-            desktop_attention::enable_notification_activation(app.handle());
-            #[cfg(not(target_os = "linux"))]
             desktop_attention::enable_notification_activation(app.handle())?;
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -802,26 +799,12 @@ fn main() {
                 connecting: Default::default(),
                 deleted: Default::default(),
             });
-            #[cfg(target_os = "linux")]
-            if let Some(webview) = app.get_webview_window("main") {
-                webview.with_webview(|webview| {
-                    use webkit2gtk::{WebContextExt, WebViewExt};
-                    if let Some(context) = webview.inner().context() {
-                        let preferred = gtk::glib::language_names();
-                        let languages: Vec<_> = preferred.iter().map(|name| name.as_str())
-                            .filter(|name| *name != "C" && *name != "POSIX" && !name.contains(['.', '@']))
-                            .collect();
-                        context.set_spell_checking_enabled(true);
-                        // Empty preferences let WebKit choose an installed dictionary.
-                        context.set_spell_checking_languages(&languages);
-                    }
-                })?;
-            }
+            agentrance_desktop::enable_spellcheck(app.handle())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             clipboard::copy_text,
-            desktop_attention::set_pending_approval_badge,
+            agentrance_desktop::badge::set_pending_approval_badge,
             enable_workspace_recovery_guard,
             finish_app_exit,
             startup_directory,

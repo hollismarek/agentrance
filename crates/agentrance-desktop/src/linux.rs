@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 
 const SERVICE: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
-const OPEN_APP: &str = "open-agentrance";
+use super::{ActivationHandler, OPEN_APP};
 
 #[derive(Default)]
 struct Notifications(VecDeque<Notification>);
@@ -19,10 +19,11 @@ struct Notification {
     owner: GString,
     id: u32,
     token: Option<String>,
+    target: Option<String>,
 }
 
 impl Notifications {
-    fn remember(&mut self, owner: GString, id: u32) {
+    fn remember(&mut self, owner: GString, id: u32, target: Option<String>) {
         self.take(owner.as_str(), id);
         if self.0.len() == 128 {
             self.0.pop_front();
@@ -31,6 +32,7 @@ impl Notifications {
             owner,
             id,
             token: None,
+            target,
         });
     }
 
@@ -54,11 +56,12 @@ impl Notifications {
 }
 
 struct NotificationServer {
+    action_title: &'static str,
     proxy: gio::DBusProxy,
     pending: Arc<Mutex<Notifications>>,
 }
 
-pub(super) fn enable(app: &AppHandle) {
+pub(super) fn enable(app: &AppHandle, action_title: &'static str, on_activate: ActivationHandler) {
     let proxy = match gio::DBusProxy::for_bus_sync(
         gio::BusType::Session,
         gio::DBusProxyFlags::DO_NOT_LOAD_PROPERTIES
@@ -98,6 +101,7 @@ pub(super) fn enable(app: &AppHandle) {
                 drop(tracked);
                 if let Some(notification) = notification {
                     activate(&handle, notification.token.as_deref());
+                    on_activate(&handle, notification.target);
                 }
             }
             "NotificationClosed" => {
@@ -108,10 +112,14 @@ pub(super) fn enable(app: &AppHandle) {
             _ => {}
         }
     });
-    app.manage(NotificationServer { proxy, pending });
+    app.manage(NotificationServer {
+        action_title,
+        proxy,
+        pending,
+    });
 }
 
-pub(super) fn show(window: &WebviewWindow, title: &str, message: &str) {
+pub(super) fn show(window: &WebviewWindow, title: &str, message: &str, target: Option<String>) {
     let app = window.app_handle();
     let Some(server) = app.try_state::<NotificationServer>() else {
         return;
@@ -123,7 +131,7 @@ pub(super) fn show(window: &WebviewWindow, title: &str, message: &str) {
         "desktop-entry",
         app.config().identifier.as_str().to_variant(),
     )]);
-    let actions = ["default", "", OPEN_APP, "Open Agentrance"];
+    let actions = ["default", "", OPEN_APP, server.action_title];
     let args = (
         title,
         0u32,
@@ -148,10 +156,11 @@ pub(super) fn show(window: &WebviewWindow, title: &str, message: &str) {
                     return;
                 }
                 if let (Some(owner), Some((id,))) = (current, reply.get::<(u32,)>()) {
-                    pending
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remember(owner, id);
+                    pending.lock().unwrap_or_else(|e| e.into_inner()).remember(
+                        owner,
+                        id,
+                        target.clone(),
+                    );
                 }
             }
             Err(error) => eprintln!("Unable to send desktop notification: {error}"),
@@ -187,18 +196,19 @@ mod tests {
     #[test]
     fn activation_token_is_scoped_to_each_notification_and_server() {
         let mut notifications = Notifications::default();
-        notifications.remember(":1.10".into(), 134);
-        notifications.remember(":1.10".into(), 135);
+        notifications.remember(":1.10".into(), 134, Some("chat-a".into()));
+        notifications.remember(":1.10".into(), 135, Some("chat-b".into()));
         notifications.set_token(":1.11", 134, "different-server".into());
         notifications.set_token(":1.10", 136, "untracked-notification".into());
         assert!(notifications.take(":1.11", 134).is_none());
         assert!(notifications.take(":1.10", 136).is_none());
         notifications.set_token(":1.10", 134, "kwin-token".into());
-        assert_eq!(notifications.take(":1.10", 135).unwrap().token, None);
-        assert_eq!(
-            notifications.take(":1.10", 134).unwrap().token.as_deref(),
-            Some("kwin-token")
-        );
+        let second = notifications.take(":1.10", 135).unwrap();
+        assert_eq!(second.token, None);
+        assert_eq!(second.target.as_deref(), Some("chat-b"));
+        let first = notifications.take(":1.10", 134).unwrap();
+        assert_eq!(first.token.as_deref(), Some("kwin-token"));
+        assert_eq!(first.target.as_deref(), Some("chat-a"));
         assert!(notifications.take(":1.10", 134).is_none());
     }
 }
